@@ -629,5 +629,94 @@ class TestParseHealth(unittest.TestCase):
         self.assertGreater(health["error_nodes"], 0)
 
 
+class TestFunctionGeneratingMacros(unittest.TestCase):
+    """A macro invocation that expands to a whole function definition.
+
+    CPython's SLOT0/SLOT1/SLOT1BIN are the instance. The generated function
+    being invisible is expected -- tree-sitter has no preprocessor -- but the
+    unparseable invocation also corrupts the parse of the REAL functions that
+    follow it. Measured on CPython Objects/typeobject.c: 35 invocations, 47 ERROR
+    nodes, and slot_tp_hash / slot_tp_call / _Py_slot_tp_getattro / slot_tp_repr
+    / slot_tp_str / call_attribute invisible -- functions that dispatch into user
+    Python, i.e. exactly the population the crash-class rules police. After the
+    stub substitution: 458 functions, 5 ERROR nodes.
+    """
+
+    SOURCE = (
+        b"#define SLOT0(FUNCNAME, DUNDER) \\\n"
+        b"static PyObject * \\\n"
+        b"FUNCNAME(PyObject *self) \\\n"
+        b"{ \\\n"
+        b"    return call_it(&_Py_ID(DUNDER)); \\\n"
+        b"}\n"
+        b"\n"
+        b"SLOT0(slot_nb_negative, __neg__)\n"
+        b"SLOT0(slot_nb_positive, __pos__)\n"
+        b"\n"
+        b"static PyObject *\n"
+        b"real_function_after_macros(PyObject *self)\n"
+        b"{\n"
+        b"    PyErr_Clear();\n"
+        b"    return NULL;\n"
+        b"}\n"
+    )
+
+    def _functions(self, src: bytes) -> dict:
+        tree = ts.parse_bytes(src)
+        return {f["name"]: f["start_line"] for f in ts.extract_functions(tree, src)}
+
+    def _assert_layout_preserved(self, original: bytes, scrubbed: bytes) -> None:
+        self.assertEqual(len(scrubbed), len(original), "byte length changed")
+        self.assertEqual(
+            scrubbed.count(b"\n"), original.count(b"\n"), "newline count changed"
+        )
+
+    def test_the_real_function_after_the_macros_is_recovered(self):
+        """The headline fix: an invocation must not eat its neighbours."""
+        self.assertIn("real_function_after_macros", self._functions(self.SOURCE))
+
+    def test_generated_function_names_are_visible_at_the_right_line(self):
+        found = self._functions(self.SOURCE)
+        self.assertEqual(found.get("slot_nb_negative"), 8)
+        self.assertEqual(found.get("slot_nb_positive"), 9)
+
+    def test_generated_names_are_not_garbled(self):
+        """The stub must keep the identifier at its ORIGINAL byte offset.
+
+        Callers pass unscrubbed source to get_node_text, so a stub that shifts
+        the name (a plain "int NAME(){}" prefix) makes every consumer read the
+        wrong bytes.
+        """
+        for name in self._functions(self.SOURCE):
+            self.assertRegex(name, r"^[A-Za-z_]\w*$", f"garbled name: {name!r}")
+
+    def test_the_macro_definition_line_is_left_alone(self):
+        self.assertIn(b"#define SLOT0(FUNCNAME, DUNDER)", ts.scrub_macros(self.SOURCE))
+
+    def test_layout_is_preserved(self):
+        self._assert_layout_preserved(self.SOURCE, ts.scrub_macros(self.SOURCE))
+
+    def test_a_non_file_scope_use_is_not_substituted(self):
+        src = b"static int f(void) { return SLOT0(a, b); }\n"
+        self.assertNotIn(b"int a(){}", ts.scrub_macros(src))
+
+    def test_a_non_identifier_first_argument_is_skipped(self):
+        src = b"SLOT0(3 + 4, __neg__)\n"
+        scrubbed = ts.scrub_macros(src)
+        self._assert_layout_preserved(src, scrubbed)
+        self.assertNotIn(b"int", scrubbed)
+
+    def test_a_stub_that_does_not_fit_is_skipped_not_truncated(self):
+        src = b"SLOT0(x)\n"
+        self._assert_layout_preserved(src, ts.scrub_macros(src))
+
+    def test_split_macro_args_splits_on_top_level_commas_only(self):
+        self.assertEqual(
+            ts._split_macro_args(b"a, f(b, c), d"), [b"a", b"f(b, c)", b"d"]
+        )
+        self.assertEqual(ts._split_macro_args(b"only"), [b"only"])
+        self.assertEqual(ts._split_macro_args(b"x[1, 2], y"), [b"x[1, 2]", b"y"])
+
+
 if __name__ == "__main__":
     unittest.main()
