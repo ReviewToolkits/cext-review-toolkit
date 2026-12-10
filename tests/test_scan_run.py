@@ -372,11 +372,34 @@ class TestFindMergedFunctions(unittest.TestCase):
         )
         self.assertEqual(found["inner_closing_braces"], 2)
 
-    def test_one_inner_closing_brace_is_not_enough(self) -> None:
+    def test_merge_of_exactly_two_functions_is_flagged(self) -> None:
         source = THREE_FUNCTIONS.encode()
-        self.assertEqual(
-            tree_sitter_utils.find_merged_functions([self._function(1, 11)], source), []
+        [found] = tree_sitter_utils.find_merged_functions(
+            [self._function(1, 11)], source
         )
+        self.assertEqual(found["inner_closing_braces"], 1)
+
+    def test_labelled_block_at_column_0_is_not_flagged(self) -> None:
+        source = (
+            b"static int\nf(void)\n{\n"
+            b"    if (x) {\n        goto degraded;\n    }\n"
+            b"degraded: {\n    y();\n}\n"
+            b"    return 0;\n}\n"
+        )
+        self.assertEqual(
+            tree_sitter_utils.find_merged_functions([self._function(1, 11)], source),
+            [],
+        )
+
+    def test_k_and_r_brace_style_is_handled(self) -> None:
+        source = b"int f(void) {\n    return 1;\n}\nint g(void) {\n    return 2;\n}\n"
+        self.assertEqual(
+            tree_sitter_utils.find_merged_functions([self._function(1, 3)], source), []
+        )
+        [found] = tree_sitter_utils.find_merged_functions(
+            [self._function(1, 6)], source
+        )
+        self.assertEqual(found["inner_closing_braces"], 1)
 
     def test_macro_closing_lines_are_ignored(self) -> None:
         source = (

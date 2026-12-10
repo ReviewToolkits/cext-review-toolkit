@@ -1152,11 +1152,17 @@ def strip_comments(source: str) -> str:
     return source
 
 
-# A function whose span contains at least this many other column-0 closing
-# braces almost certainly swallowed the functions that follow it.
-MIN_INNER_CLOSING_BRACES = 2
+# A function whose body is closed by a column-0 "}" before the last line of its
+# span swallowed the functions that follow it.
+MIN_INNER_CLOSING_BRACES = 1
 
 _BARE_CLOSING_BRACE = re.compile(rb"^\}[ \t]*(?:/\*.*\*/|//.*)?\r?$")
+
+# A column-0 line that opens a block: a lone "{", or a line ending in "{".
+# Preprocessor lines, comments and indented lines do not count.
+_COLUMN0_BLOCK_OPEN = re.compile(
+    rb"^[^ \t#/*].*\{[ \t]*(?:/\*.*\*/|//.*)?\r?$|^\{[ \t]*\r?$"
+)
 
 
 def find_merged_functions(
@@ -1166,12 +1172,18 @@ def find_merged_functions(
 ) -> list[dict]:
     """Find functions whose span looks like several functions merged into one.
 
-    Code inside a function is indented, so a line that is only ``}`` in
-    column 0 closes a function. A real function has one, on its last line.
-    Two or more of them inside one span mean the parser swallowed the
-    neighbouring functions, so findings there would point at the wrong
-    function. Lines such as ``} while (0)`` (macros defined inside a
-    function) are not bare closing braces and are ignored.
+    Code inside a function is indented, so the column-0 lines show its
+    structure. A line ending in ``{`` opens a block and a line that is only
+    ``}`` closes one. A real function's body is closed by the ``}`` on its last
+    line. If the depth returns to zero earlier, that function ended before the
+    span did and the parser swallowed the functions after it, so findings there
+    would point at the wrong function.
+
+    Counting depth, instead of only counting ``}`` lines, finds a merge of just
+    two functions (one early ``}``) and ignores a labelled block such as
+    ``label: {`` at column 0 inside a function. Lines such as ``} while (0)``
+    (macros defined inside a function) are not bare closing braces and are
+    ignored.
 
     A span length alone does not work: real functions can be over a thousand
     lines long, and a short function can be merged into a span of several
@@ -1181,11 +1193,15 @@ def find_merged_functions(
     merged = []
     for func in functions:
         start, end = func["start_line"], func["end_line"]
-        inner = sum(
-            1
-            for number in range(start, end)
-            if number <= len(lines) and _BARE_CLOSING_BRACE.match(lines[number - 1])
-        )
+        depth = inner = 0
+        for number in range(start, min(end, len(lines) + 1)):  # last line excluded
+            line = lines[number - 1]
+            if _BARE_CLOSING_BRACE.match(line):
+                depth -= 1
+                if depth <= 0:
+                    inner += 1
+            elif _COLUMN0_BLOCK_OPEN.match(line):
+                depth += 1
         if inner >= min_inner_braces:
             merged.append(
                 {
