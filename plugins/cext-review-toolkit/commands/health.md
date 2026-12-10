@@ -75,6 +75,10 @@ Score deductions:
 
 G = 8-10 | Y = 5-7 | R = 1-4
 
+## Analysis Coverage
+
+If any scanner returned an `analysis_status` of `partial` or `failed`, the dashboard (including any score for that area) must say so before any conclusion: name the scanner, give its `status_reasons`, and list the affected files. Never present that area as clean. `complete` means complete within the scanner's supported scope, not proof of safety.
+
 ## Usage
 
 ```

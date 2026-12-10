@@ -147,7 +147,7 @@ Important calibration: module state issues (single-phase init, global state) are
 
 1. Create `plugins/cext-review-toolkit/scripts/scan_newcheck.py`
 2. Import from `tree_sitter_utils` and `scan_common`
-3. Implement `analyze(target: str, *, max_files: int = 0) -> dict` following the common JSON envelope
+3. Implement `analyze(target: str, *, max_files: int = 0) -> dict`; iterate with `ScanRun.source_files()` and return `ScanRun.result()` from `scan_common` so parse health and analysis status are reported
 4. Add `main()` using `parse_common_args()` from `scan_common`
 5. Create `tests/test_scan_newcheck.py` with at least: true positive, true negative, edge case
 6. Create `plugins/cext-review-toolkit/agents/newcheck-agent.md` with YAML frontmatter and prompt

@@ -158,6 +158,13 @@ If other agents have run, cross-reference:
 
 6. **Custom resource pairs.** The scanner uses `data/resource_pairs.json` for allocation/free mappings. If the extension uses a library with its own resource lifecycle (not already in the file), note what pairs should be added for a more thorough scan.
 
+## Analysis coverage
+
+Check `analysis_status` in the script output before reading the findings.
+
+- `partial` or `failed`: never describe the result as clean, even with zero findings. Start your report with the status, `status_reasons`, the affected files from `skipped_files` and `parse_health.files_with_errors`, and each skip reason. Review those files by hand where you can, and say which ones you did not review.
+- `complete`: every discovered file was analyzed and parsed without error or missing nodes, within the script's supported scope. This is not proof that the code is safe.
+
 ## Running the script
 
 - Call the script with a Bash timeout of **300000 ms** (5 min). The default 120s kills on large repos.

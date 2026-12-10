@@ -7,7 +7,9 @@ API table loading, and AST helpers used across multiple scanner scripts.
 
 import json
 import sys
+from collections import Counter
 from collections.abc import Generator
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
@@ -29,8 +31,12 @@ from tree_sitter_utils import (
     get_node_text,
     get_declarator_name,
     C_EXTENSIONS,
+    CPP_EXTENSIONS,
     ALL_SOURCE_EXTENSIONS,
     is_cpp_available,
+    parse_bytes_for_file,
+    extract_functions,
+    parse_health,
 )
 
 
@@ -122,6 +128,182 @@ def load_api_tables() -> dict:
             file=sys.stderr,
         )
         sys.exit(1)
+
+
+NO_FUNCTIONS_REASON = "no functions found; file was not analyzed"
+
+
+@dataclass
+class SourceFile:
+    """A source file that was read and parsed successfully."""
+
+    path: Path
+    rel: str
+    source_bytes: bytes
+    tree: tree_sitter.Tree
+    functions: list[dict]
+
+
+class ScanRun:
+    """Shared bookkeeping and result envelope for the C/C++ scanners.
+
+    Records what was analyzed, what was not and why, and which files did not
+    parse cleanly, so a result with no findings cannot be mistaken for a
+    complete one.
+
+    ``analysis_status`` in the result is one of:
+
+    - ``"complete"``: every discovered file was analyzed and parsed without
+      error or missing nodes. This means complete within the scanner's
+      supported scope; it is not proof that the code is safe.
+    - ``"partial"``: some files were analyzed, but something was skipped, left
+      out, or parsed with errors. See ``status_reasons``.
+    - ``"failed"``: no file was analyzed.
+    """
+
+    def __init__(self, target: str, *, max_files: int = 0) -> None:
+        self.target_path = Path(target).resolve()
+        self.project_root = find_project_root(self.target_path)
+        self.scan_root = (
+            self.target_path if self.target_path.is_dir() else self.target_path.parent
+        )
+        self.max_files = max_files
+        self.files_analyzed = 0
+        self.functions_analyzed = 0
+        self.skipped: list[dict] = []
+        self._files_checked = 0
+        self._parse_problems: list[dict] = []
+        self._truncated = False
+        self._target_missing = not self.target_path.exists()
+
+    def relative(self, path: Path) -> str:
+        """Return *path* relative to the project root when possible."""
+        try:
+            return str(path.relative_to(self.project_root))
+        except ValueError:
+            return str(path)
+
+    def skip(self, path: Path, reason: str) -> None:
+        """Record a file that was not (fully) analyzed, with the reason."""
+        self.skipped.append({"file": self.relative(path), "reason": reason})
+
+    def mark_analyzed(self, source: SourceFile) -> None:
+        """Count a file, and its functions, as analyzed."""
+        self.files_analyzed += 1
+        self.functions_analyzed += len(source.functions)
+
+    def source_files(self) -> Generator[SourceFile, None, None]:
+        """Yield each readable, parseable file and record its parse health.
+
+        Files with no functions are yielded too. The scanner decides whether it
+        can do anything with them, and must call skip() if it cannot.
+        """
+        if self._target_missing:
+            self.skip(self.target_path, "target does not exist")
+            return
+
+        self._record_unsupported_cpp()
+
+        # Ask for one extra file to learn whether max_files left any out.
+        limit = self.max_files + 1 if self.max_files > 0 else 0
+        for index, path in enumerate(discover_c_files(self.scan_root, max_files=limit)):
+            if self.max_files > 0 and index >= self.max_files:
+                self._truncated = True
+                return
+            try:
+                source_bytes = path.read_bytes()
+            except OSError as e:
+                self.skip(path, f"could not read file: {e}")
+                continue
+            try:
+                tree = parse_bytes_for_file(source_bytes, path)
+                functions = extract_functions(tree, source_bytes)
+                health = parse_health(tree, source_bytes, functions)
+            except Exception as e:  # one bad file must not hide the rest
+                self.skip(path, f"could not parse file: {type(e).__name__}: {e}")
+                continue
+
+            rel = self.relative(path)
+            self._files_checked += 1
+            if health["error_nodes"] or health["missing_nodes"]:
+                self._parse_problems.append({"file": rel, **health})
+            yield SourceFile(path, rel, source_bytes, tree, functions)
+
+    def _record_unsupported_cpp(self) -> None:
+        """List C++ files that cannot be scanned without tree-sitter-cpp."""
+        if is_cpp_available():
+            return
+        for path in sorted(self.scan_root.rglob("*")):
+            if path.suffix not in CPP_EXTENSIONS or not path.is_file():
+                continue
+            if set(path.relative_to(self.scan_root).parts) & EXCLUDE_DIRS:
+                continue
+            self.skip(path, "C++ file not analyzed: tree-sitter-cpp is not installed")
+
+    def _status(self) -> tuple[str, list[str]]:
+        reasons: list[str] = []
+        if self._target_missing:
+            reasons.append("target does not exist")
+        if self.skipped and not self._target_missing:
+            reasons.append(f"{len(self.skipped)} file(s) skipped; see skipped_files")
+        if self._parse_problems:
+            reasons.append(
+                f"{len(self._parse_problems)} file(s) with parse errors; "
+                "see parse_health"
+            )
+        if self._truncated:
+            reasons.append(
+                f"max_files={self.max_files} reached; remaining files not scanned"
+            )
+        if not self.files_analyzed:
+            if not reasons:
+                reasons.append("no supported source files found")
+            return "failed", reasons
+        return ("partial" if reasons else "complete"), reasons
+
+    def result(
+        self,
+        findings: list[dict],
+        *,
+        header: dict | None = None,
+        counts: dict | None = None,
+    ) -> dict:
+        """Build the common JSON envelope.
+
+        ``header`` and ``counts`` hold scanner-specific keys, placed after
+        ``scan_root`` and after ``files_analyzed``.
+        """
+        status, reasons = self._status()
+        return {
+            "project_root": str(self.project_root),
+            "scan_root": str(self.scan_root),
+            **(header or {}),
+            "analysis_status": status,
+            "status_reasons": reasons,
+            "functions_analyzed": self.functions_analyzed,
+            "files_analyzed": self.files_analyzed,
+            **(counts or {}),
+            "findings": findings,
+            "summary": {
+                "total_findings": len(findings),
+                "by_type": dict(Counter(f["type"] for f in findings)),
+                "by_confidence": dict(Counter(f["confidence"] for f in findings)),
+            },
+            "skipped_files": self.skipped,
+            "parse_health": {
+                "files_checked": self._files_checked,
+                "files_with_errors": self._parse_problems,
+            },
+        }
+
+
+def error_result(error: Exception) -> dict:
+    """JSON payload for a scan that stopped on an unhandled error."""
+    return {
+        "error": str(error),
+        "type": type(error).__name__,
+        "analysis_status": "failed",
+    }
 
 
 def find_assigned_variable(call_node, source_bytes: bytes) -> str | None:

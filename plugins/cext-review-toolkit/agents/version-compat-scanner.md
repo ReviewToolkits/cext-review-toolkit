@@ -255,6 +255,13 @@ After all findings, include a summary:
 
 9. **Suggest code removal, not just replacement.** Check `data/deprecated_apis.json` `code_removal_opportunities` section. When the extension's minimum Python version supports a consolidating API (e.g., `PyModule_AddType` on 3.10+), report how many lines of boilerplate could be deleted. Maintainers prefer removing code over adding code. Example: "19 type registrations using `PyType_FromSpec` + `PyType_Ready` + `Py_INCREF` + `PyModule_AddObject` could each be replaced by a single `PyModule_AddType` call, removing ~100 lines."
 
+## Analysis coverage
+
+Check `analysis_status` in the script output before reading the findings.
+
+- `partial` or `failed`: never describe the result as clean, even with zero findings. Start your report with the status, `status_reasons`, the affected files from `skipped_files` and `parse_health.files_with_errors`, and each skip reason. Review those files by hand where you can, and say which ones you did not review.
+- `complete`: every discovered file was analyzed and parsed without error or missing nodes, within the script's supported scope. This is not proof that the code is safe.
+
 ## Running the script
 
 - Call the script with a Bash timeout of **300000 ms** (5 min). The default 120s kills on large repos.

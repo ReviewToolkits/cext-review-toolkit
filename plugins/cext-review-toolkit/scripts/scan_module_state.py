@@ -10,18 +10,20 @@ Usage:
 
 import json
 import sys
-from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tree_sitter_utils import (
-    parse_bytes_for_file,
-    extract_functions,
     find_calls_in_scope,
     extract_struct_initializers,
     extract_static_declarations,
 )
-from scan_common import find_project_root, discover_c_files, parse_common_args
+from scan_common import (
+    error_result,
+    ScanRun,
+    NO_FUNCTIONS_REASON,
+    parse_common_args,
+)
 
 
 def _check_init_style(functions, source_bytes):
@@ -261,34 +263,18 @@ def _check_module_add_object(functions, source_bytes):
 
 def analyze(target: str, *, max_files: int = 0) -> dict:
     """Scan C files for module state management issues."""
-    target_path = Path(target).resolve()
-    project_root = find_project_root(target_path)
-    scan_root = target_path if target_path.is_dir() else target_path.parent
+    scan = ScanRun(target, max_files=max_files)
 
     findings = []
-    total_functions = 0
-    files_analyzed = 0
-    skipped = []
 
-    for filepath in discover_c_files(scan_root, max_files=max_files):
-        try:
-            source_bytes = filepath.read_bytes()
-        except OSError as e:
-            skipped.append({"file": str(filepath), "reason": str(e)})
-            continue
-
-        tree = parse_bytes_for_file(source_bytes, filepath)
-        functions = extract_functions(tree, source_bytes)
+    for source in scan.source_files():
+        source_bytes, tree = source.source_bytes, source.tree
+        functions, rel = source.functions, source.rel
         if not functions:
+            scan.skip(source.path, NO_FUNCTIONS_REASON)
             continue
 
-        files_analyzed += 1
-        try:
-            rel = str(filepath.relative_to(project_root))
-        except ValueError:
-            rel = str(filepath)
-
-        total_functions += len(functions)
+        scan.mark_analyzed(source)
 
         for checker_result in [
             _check_init_style(functions, source_bytes),
@@ -301,26 +287,7 @@ def analyze(target: str, *, max_files: int = 0) -> dict:
                 f["file"] = rel
                 findings.append(f)
 
-    by_type = defaultdict(int)
-    by_confidence = defaultdict(int)
-    for f in findings:
-        by_type[f["type"]] += 1
-        by_confidence[f["confidence"]] += 1
-
-    result = {
-        "project_root": str(project_root),
-        "scan_root": str(scan_root),
-        "functions_analyzed": total_functions,
-        "files_analyzed": files_analyzed,
-        "findings": findings,
-        "summary": {
-            "total_findings": len(findings),
-            "by_type": dict(by_type),
-            "by_confidence": dict(by_confidence),
-        },
-    }
-    result["skipped_files"] = skipped
-    return result
+    return scan.result(findings)
 
 
 def main() -> None:
@@ -330,7 +297,7 @@ def main() -> None:
         json.dump(result, sys.stdout, indent=2)
         sys.stdout.write("\n")
     except Exception as e:
-        json.dump({"error": str(e), "type": type(e).__name__}, sys.stdout, indent=2)
+        json.dump(error_result(e), sys.stdout, indent=2)
         sys.stdout.write("\n")
         sys.exit(1)
 

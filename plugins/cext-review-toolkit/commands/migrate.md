@@ -104,6 +104,10 @@ and touches [N] files. Phases 2-5 are incremental and can be done separately."]
 - [Porting C extensions to Python 3.13+](https://docs.python.org/3/howto/isolating-extensions.html)
 ```
 
+## Analysis Coverage
+
+If any scanner returned an `analysis_status` of `partial` or `failed`, the checklist must say so before any conclusion: name the scanner, give its `status_reasons`, and list the affected files. Never present that area as clean. `complete` means complete within the scanner's supported scope, not proof of safety.
+
 ## Usage
 
 ```

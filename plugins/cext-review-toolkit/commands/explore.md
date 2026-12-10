@@ -156,6 +156,8 @@ If `parallel` is specified, run agents within each group concurrently (at most `
 
 ### Phase 3: Synthesis
 
+**Incomplete analysis**: collect `analysis_status`, `status_reasons`, `skipped_files` and `parse_health.files_with_errors` from every scanner. If any status is `partial` or `failed`, say so in the report before any conclusion, and never present that area as clean. `complete` means complete within the scanner's supported scope, not proof of safety.
+
 After all agents complete, perform deduplication, conflict resolution, and produce a unified summary.
 
 > **Before sharing this report externally** (filing issues, opening PRs, sending to a maintainer),
@@ -194,6 +196,9 @@ After all agents complete, perform deduplication, conflict resolution, and produ
 ## Extension: [name]
 ## Scope: [what was analyzed]
 ## Agents Run: [list]
+
+## Analysis Coverage
+[complete, or each partial/failed scanner with its reasons and affected files]
 
 ## Executive Summary
 [3-5 sentences: overall extension health, most critical findings, key recommendations]

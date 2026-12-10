@@ -171,6 +171,13 @@ If external tools are available:
 
 8. **Recognize defensive visitor/callback patterns.** When a function passes potentially-NULL values to a callback/visitor, check if all known visitors handle NULL defensively (e.g., checking their arguments, recording errors in a "sticky error" field in the callback arg struct). If the protocol is designed for defensive callbacks, classify as CONSIDER rather than FIX.
 
+## Analysis coverage
+
+Check `analysis_status` in the script output before reading the findings.
+
+- `partial` or `failed`: never describe the result as clean, even with zero findings. Start your report with the status, `status_reasons`, the affected files from `skipped_files` and `parse_health.files_with_errors`, and each skip reason. Review those files by hand where you can, and say which ones you did not review.
+- `complete`: every discovered file was analyzed and parsed without error or missing nodes, within the script's supported scope. This is not proof that the code is safe.
+
 ## Running the script
 
 - Call the script with a Bash timeout of **300000 ms** (5 min). The default 120s kills on large repos.

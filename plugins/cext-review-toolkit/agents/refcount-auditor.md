@@ -131,6 +131,13 @@ For each confirmed or likely finding, produce a structured entry:
 
 9. **Borrowed refs from immutable containers are safe if the container is alive.** When a borrowed reference comes from `PyTuple_GetItem`/`PyTuple_GET_ITEM`, the tuple holds a strong reference to the item. Since tuples are immutable, no Python call can remove items from them. As long as the function holds a strong reference to the tuple (e.g., it's a function parameter or a local with Py_INCREF'd ownership), the borrowed ref is safe across intervening Python calls. Do NOT flag these as `borrowed_ref_across_call`. This does NOT apply to mutable containers like lists or dicts.
 
+## Analysis coverage
+
+Check `analysis_status` in the script output before reading the findings.
+
+- `partial` or `failed`: never describe the result as clean, even with zero findings. Start your report with the status, `status_reasons`, the affected files from `skipped_files` and `parse_health.files_with_errors`, and each skip reason. Review those files by hand where you can, and say which ones you did not review.
+- `complete`: every discovered file was analyzed and parsed without error or missing nodes, within the script's supported scope. This is not proof that the code is safe.
+
 ## Running the script
 
 - Call the script with a Bash timeout of **300000 ms** (5 min). The default 120s kills on large repos.

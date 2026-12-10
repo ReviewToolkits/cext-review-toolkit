@@ -174,6 +174,13 @@ Common fix patterns:
 
 6. **Recognize intentional fallback patterns.** When `PyErr_Clear()` follows a failed `PyImport_ImportModule` or `PyObject_GetAttrString` and the code continues with a fallback/default value (e.g., optional import of `_testinternalcapi`), classify as CONSIDER (intentional fallback) rather than FIX. Note that guarding with `PyErr_ExceptionMatches(PyExc_ImportError)` would be more precise but is not required for this pattern.
 
+## Analysis coverage
+
+Check `analysis_status` in the script output before reading the findings.
+
+- `partial` or `failed`: never describe the result as clean, even with zero findings. Start your report with the status, `status_reasons`, the affected files from `skipped_files` and `parse_health.files_with_errors`, and each skip reason. Review those files by hand where you can, and say which ones you did not review.
+- `complete`: every discovered file was analyzed and parsed without error or missing nodes, within the script's supported scope. This is not proof that the code is safe.
+
 ## Running the script
 
 - Call the script with a Bash timeout of **300000 ms** (5 min). The default 120s kills on large repos.

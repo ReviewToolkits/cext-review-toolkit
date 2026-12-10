@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Parse health and analysis status in core C scanner output.** All ten C/C++ `scan_*.py` scanners now build their result through a shared `ScanRun` helper in `scan_common.py` and report `analysis_status` (`complete`, `partial`, `failed`), `status_reasons` and `parse_health` (files checked, and per-file details for files with ERROR or missing nodes). `skipped_files` now also lists files with no extracted functions, files left unanalyzed because `tree-sitter-cpp` is missing, and files that raise while parsing. Reaching `--max-files` is reported. `parse_health()` accepts already-extracted functions. Agent and command guidance says not to present partial results as clean. Existing finding fields are unchanged.
+
+### Changed
+- A target path that does not exist now returns `analysis_status: "failed"` and scans nothing. Previously the scanners silently scanned its parent directory.
+- Unreadable files in `skipped_files` now use project-relative paths, matching findings, and their reason starts with `could not read file:`.
+
 ### Fixed
 - **`tree_sitter_utils.extract_functions`: descend into `#ifndef`/`#ifdef`/`#if` preprocessor guards** — the top-level node collection walked only `root.children` (plus `extern "C"`/`namespace` bodies), so a **header-only C extension** whose entire body sits inside an `#ifndef FOO_H … #endif` include guard parses as a single `preproc_ifdef` node and yielded **zero functions**. Every AST-based scanner (refcount, error-path, null-safety, type-slot, resource-lifecycle, pyerr-clear, complexity) was therefore blind on such extensions. Now flattens recursively through `preproc_ifdef`/`preproc_if`/`preproc_elif`/`preproc_else` (and nested combinations, e.g. an `#if PY_VERSION_HEX` inside the guard). Surfaced by an aio-libs/multidict review where 100% of the logic lives in `_multilib/*.h`: `extract_functions` went 62→203 functions, `scan_refcounts` 6→40 candidates (all header findings had to be recovered by hand before). Three regression tests added (`test_tree_sitter_utils.py`: include-guard body, nested `#if` conditional, no-guard-unaffected). Known follow-up: the descent now also surfaces candidates inside a vendored `pythoncapi_compat.h`; a filename-based vendored-shim skip would cut that noise.
 

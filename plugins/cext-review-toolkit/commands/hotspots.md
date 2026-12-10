@@ -51,6 +51,10 @@ For detailed analysis of a specific aspect:
   /cext-review-toolkit:explore . errors deep
 ```
 
+## Analysis Coverage
+
+If any scanner returned an `analysis_status` of `partial` or `failed`, the report must say so before any conclusion: name the scanner, give its `status_reasons`, and list the affected files. Never present that area as clean. `complete` means complete within the scanner's supported scope, not proof of safety.
+
 ## Usage
 
 ```

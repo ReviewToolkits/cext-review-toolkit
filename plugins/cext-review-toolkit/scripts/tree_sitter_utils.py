@@ -1152,7 +1152,11 @@ def strip_comments(source: str) -> str:
     return source
 
 
-def parse_health(tree: tree_sitter.Tree, source_bytes: bytes) -> dict:
+def parse_health(
+    tree: tree_sitter.Tree,
+    source_bytes: bytes,
+    functions: list[dict] | None = None,
+) -> dict:
     """Report how well a file actually parsed, so a zero result is auditable.
 
     A scanner that returns zero findings is indistinguishable from a scanner
@@ -1177,8 +1181,12 @@ def parse_health(tree: tree_sitter.Tree, source_bytes: bytes) -> dict:
     thousands almost always means several functions were merged into one record,
     so findings inside it will be attributed to the wrong function and the wrong
     line.
+
+    Pass ``functions`` if extract_functions() has already run on this tree, to
+    avoid extracting twice.
     """
-    functions = extract_functions(tree, source_bytes)
+    if functions is None:
+        functions = extract_functions(tree, source_bytes)
 
     error_nodes = 0
     missing_nodes = 0
