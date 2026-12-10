@@ -242,9 +242,6 @@ def analyze(target: str, *, max_files: int = 0,
         if not functions:
             # Still check for dead version guards even without functions.
             scan.mark_analyzed(source)
-            scan.skip(
-                source.path, "no functions found; only version guards were checked"
-            )
             for f in _check_dead_version_guards(source_text, min_python):
                 f["file"] = rel
                 findings.append(f)

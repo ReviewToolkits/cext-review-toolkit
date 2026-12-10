@@ -156,7 +156,9 @@ If `parallel` is specified, run agents within each group concurrently (at most `
 
 ### Phase 3: Synthesis
 
-**Incomplete analysis**: collect `analysis_status`, `status_reasons`, `skipped_files` and `parse_health.files_with_errors` from every scanner. If any status is `partial` or `failed`, say so in the report before any conclusion, and never present that area as clean. `complete` means complete within the scanner's supported scope, not proof of safety.
+**Incomplete analysis**: collect `analysis_status`, `status_reasons`, `skipped_files` and `parse_health.suspected_merged_functions` from every scanner. If any status is `partial` or `failed`, say so in the report before any conclusion, and never present that area as clean. `complete` means complete within the scanner's supported scope, not proof of safety.
+
+Coverage details are the same for every scanner, so report them once: list each skipped file and each suspected merged function a single time, not once per scanner. `parse_health.files_with_errors` is a list of warnings that do not change the status. Summarize it in one line (how many files, and which few have the most error nodes) instead of listing every file.
 
 After all agents complete, perform deduplication, conflict resolution, and produce a unified summary.
 
@@ -198,7 +200,7 @@ After all agents complete, perform deduplication, conflict resolution, and produ
 ## Agents Run: [list]
 
 ## Analysis Coverage
-[complete, or each partial/failed scanner with its reasons and affected files]
+[complete, or each partial/failed scanner with its reasons; skipped files and suspected merged functions listed once; parse-error warnings summarized in one line]
 
 ## Executive Summary
 [3-5 sentences: overall extension health, most critical findings, key recommendations]

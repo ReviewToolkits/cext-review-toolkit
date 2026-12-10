@@ -21,7 +21,6 @@ from tree_sitter_utils import (
 from scan_common import (
     error_result,
     ScanRun,
-    NO_FUNCTIONS_REASON,
     load_api_tables,
     find_assigned_variable,
     is_suppressed_by_comment,
@@ -348,7 +347,6 @@ def analyze(target: str, *, max_files: int = 0) -> dict:
         source_bytes, tree = source.source_bytes, source.tree
         functions, rel = source.functions, source.rel
         if not functions:
-            scan.skip(source.path, NO_FUNCTIONS_REASON)
             continue
 
         scan.mark_analyzed(source)

@@ -106,7 +106,7 @@ and touches [N] files. Phases 2-5 are incremental and can be done separately."]
 
 ## Analysis Coverage
 
-If any scanner returned an `analysis_status` of `partial` or `failed`, the checklist must say so before any conclusion: name the scanner, give its `status_reasons`, and list the affected files. Never present that area as clean. `complete` means complete within the scanner's supported scope, not proof of safety.
+If any scanner returned an `analysis_status` of `partial` or `failed`, the checklist must say so before any conclusion: name the scanner, give its `status_reasons`, and list the skipped files and suspected merged functions once. Parse errors alone do not change the status; mention them in one line at most. Never present that area as clean. `complete` means complete within the scanner's supported scope, not proof of safety.
 
 ## Usage
 

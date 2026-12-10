@@ -25,7 +25,6 @@ from tree_sitter_utils import (
 from scan_common import (
     error_result,
     ScanRun,
-    NO_FUNCTIONS_REASON,
     find_assigned_variable,
     parse_common_args,
 )
@@ -358,7 +357,6 @@ def analyze(target: str, *, max_files: int = 0) -> dict:
         source_bytes = source.source_bytes
         functions, rel = source.functions, source.rel
         if not functions:
-            scan.skip(source.path, NO_FUNCTIONS_REASON)
             continue
 
         scan.mark_analyzed(source)
@@ -371,7 +369,9 @@ def analyze(target: str, *, max_files: int = 0) -> dict:
                 f["file"] = rel
                 findings.append(f)
 
-    return scan.result(findings, counts={"total_tracked_allocations": total_allocations})
+    return scan.result(
+        findings, counts={"total_tracked_allocations": total_allocations}
+    )
 
 
 def main() -> None:
