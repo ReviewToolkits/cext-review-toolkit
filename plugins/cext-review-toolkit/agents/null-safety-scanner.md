@@ -160,6 +160,15 @@ If external tools are available, enhance your analysis:
 
 6. **Report at most 20 findings.** Prioritize by severity and reachability. Mention the total count if more were found.
 
+## Analysis coverage
+
+Check `analysis_status` in the script output before reading the findings.
+
+- `partial` or `failed`: never describe the result as clean, even with zero findings. Start your report with the status and `status_reasons`, then list the files in `skipped_files` with their reasons and the functions in `parse_health.suspected_merged_functions` (findings in those functions may be attributed to the wrong function). Review those files by hand where you can, and say which ones you did not review.
+- `complete`: no file was skipped and no function looked merged, within the script's supported scope. This is not proof that the code is safe.
+
+`parse_health.files_with_errors` lists files that parsed with errors. These are warnings: they do not change the status, and most real projects have many because of macros and `#ifdef` blocks. Do not list them in your report, since the list is long and the same for every scanner. `/cext-review-toolkit:explore` reports it once.
+
 ## Running the script
 
 - Call the script with a Bash timeout of **300000 ms** (5 min). The default 120s kills on large repos.

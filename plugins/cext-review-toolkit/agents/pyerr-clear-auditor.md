@@ -174,6 +174,15 @@ Common fix patterns:
 
 6. **Recognize intentional fallback patterns.** When `PyErr_Clear()` follows a failed `PyImport_ImportModule` or `PyObject_GetAttrString` and the code continues with a fallback/default value (e.g., optional import of `_testinternalcapi`), classify as CONSIDER (intentional fallback) rather than FIX. Note that guarding with `PyErr_ExceptionMatches(PyExc_ImportError)` would be more precise but is not required for this pattern.
 
+## Analysis coverage
+
+Check `analysis_status` in the script output before reading the findings.
+
+- `partial` or `failed`: never describe the result as clean, even with zero findings. Start your report with the status and `status_reasons`, then list the files in `skipped_files` with their reasons and the functions in `parse_health.suspected_merged_functions` (findings in those functions may be attributed to the wrong function). Review those files by hand where you can, and say which ones you did not review.
+- `complete`: no file was skipped and no function looked merged, within the script's supported scope. This is not proof that the code is safe.
+
+`parse_health.files_with_errors` lists files that parsed with errors. These are warnings: they do not change the status, and most real projects have many because of macros and `#ifdef` blocks. Do not list them in your report, since the list is long and the same for every scanner. `/cext-review-toolkit:explore` reports it once.
+
 ## Running the script
 
 - Call the script with a Bash timeout of **300000 ms** (5 min). The default 120s kills on large repos.

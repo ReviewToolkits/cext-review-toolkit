@@ -1152,7 +1152,57 @@ def strip_comments(source: str) -> str:
     return source
 
 
-def parse_health(tree: tree_sitter.Tree, source_bytes: bytes) -> dict:
+# A function whose span contains at least this many other column-0 closing
+# braces almost certainly swallowed the functions that follow it.
+MIN_INNER_CLOSING_BRACES = 2
+
+_BARE_CLOSING_BRACE = re.compile(rb"^\}[ \t]*(?:/\*.*\*/|//.*)?\r?$")
+
+
+def find_merged_functions(
+    functions: list[dict],
+    source_bytes: bytes,
+    min_inner_braces: int = MIN_INNER_CLOSING_BRACES,
+) -> list[dict]:
+    """Find functions whose span looks like several functions merged into one.
+
+    Code inside a function is indented, so a line that is only ``}`` in
+    column 0 closes a function. A real function has one, on its last line.
+    Two or more of them inside one span mean the parser swallowed the
+    neighbouring functions, so findings there would point at the wrong
+    function. Lines such as ``} while (0)`` (macros defined inside a
+    function) are not bare closing braces and are ignored.
+
+    A span length alone does not work: real functions can be over a thousand
+    lines long, and a short function can be merged into a span of several
+    hundred lines.
+    """
+    lines = source_bytes.split(b"\n")
+    merged = []
+    for func in functions:
+        start, end = func["start_line"], func["end_line"]
+        inner = sum(
+            1
+            for number in range(start, end)
+            if number <= len(lines) and _BARE_CLOSING_BRACE.match(lines[number - 1])
+        )
+        if inner >= min_inner_braces:
+            merged.append(
+                {
+                    "function": func["name"],
+                    "start_line": start,
+                    "end_line": end,
+                    "inner_closing_braces": inner,
+                }
+            )
+    return merged
+
+
+def parse_health(
+    tree: tree_sitter.Tree,
+    source_bytes: bytes,
+    functions: list[dict] | None = None,
+) -> dict:
     """Report how well a file actually parsed, so a zero result is auditable.
 
     A scanner that returns zero findings is indistinguishable from a scanner
@@ -1165,28 +1215,43 @@ def parse_health(tree: tree_sitter.Tree, source_bytes: bytes) -> dict:
     Returns a dict with keys:
       - error_nodes: int         ERROR nodes anywhere in the tree
       - missing_nodes: int       nodes tree-sitter inserted to recover
+      - missing_preprocessor_nodes: int
+                                 how many of those are preprocessor tokens such
+                                 as ``#endif``. tree-sitter inserts one when a
+                                 brace is split across ``#ifdef`` blocks, for
+                                 example the ``extern "C" {`` guard, so these
+                                 do not mean the file was misread
       - functions: int           functions extract_functions() found
       - lines_total: int         lines in the file
       - lines_attributed: int    distinct lines covered by some function
       - coverage: float          lines_attributed / lines_total, 0.0-1.0
       - max_function_span: int   longest function in lines
       - max_function_name: str   the function with that span
+      - suspected_merged_functions: list[dict]
+                                 see find_merged_functions()
 
     Interpretation: a low ``coverage`` means whole regions are invisible to
     every per-function scanner. A ``max_function_span`` in the high hundreds or
     thousands almost always means several functions were merged into one record,
     so findings inside it will be attributed to the wrong function and the wrong
     line.
+
+    Pass ``functions`` if extract_functions() has already run on this tree, to
+    avoid extracting twice.
     """
-    functions = extract_functions(tree, source_bytes)
+    if functions is None:
+        functions = extract_functions(tree, source_bytes)
 
     error_nodes = 0
     missing_nodes = 0
+    missing_preprocessor_nodes = 0
     for node in walk_descendants(tree.root_node):
         if node.type == "ERROR":
             error_nodes += 1
         if node.is_missing:
             missing_nodes += 1
+            if node.type.startswith("#"):
+                missing_preprocessor_nodes += 1
 
     lines_total = source_bytes.count(b"\n") + 1 if source_bytes else 0
 
@@ -1203,10 +1268,12 @@ def parse_health(tree: tree_sitter.Tree, source_bytes: bytes) -> dict:
     return {
         "error_nodes": error_nodes,
         "missing_nodes": missing_nodes,
+        "missing_preprocessor_nodes": missing_preprocessor_nodes,
         "functions": len(functions),
         "lines_total": lines_total,
         "lines_attributed": len(attributed),
         "coverage": round(len(attributed) / lines_total, 4) if lines_total else 0.0,
         "max_function_span": max_span,
         "max_function_name": max_name,
+        "suspected_merged_functions": find_merged_functions(functions, source_bytes),
     }

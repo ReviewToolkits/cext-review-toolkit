@@ -11,14 +11,11 @@ Usage:
 import json
 import re
 import sys
-from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tree_sitter_utils import (
-    parse_bytes_for_file, extract_functions, find_calls_in_scope,
-)
-from scan_common import find_project_root, discover_c_files
+from tree_sitter_utils import find_calls_in_scope
+from scan_common import ScanRun, error_result
 
 _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
@@ -226,52 +223,31 @@ def _detect_min_python(project_root: Path) -> str | None:
 def analyze(target: str, *, max_files: int = 0,
             min_python: str = "3.9") -> dict:
     """Scan C files for version compatibility issues."""
-    target_path = Path(target).resolve()
-    project_root = find_project_root(target_path)
-    scan_root = target_path if target_path.is_dir() else target_path.parent
+    scan = ScanRun(target, max_files=max_files)
 
     api_data = _load_deprecated_apis()
 
     # Try to detect min_python from project config.
-    detected = _detect_min_python(project_root)
+    detected = _detect_min_python(scan.project_root)
     if detected:
         min_python = detected
 
     findings = []
-    total_functions = 0
-    files_analyzed = 0
-    skipped = []
 
-    for filepath in discover_c_files(scan_root, max_files=max_files):
-        try:
-            source_bytes = filepath.read_bytes()
-        except OSError as e:
-            skipped.append({"file": str(filepath), "reason": str(e)})
-            continue
-
-        tree = parse_bytes_for_file(source_bytes, filepath)
-        functions = extract_functions(tree, source_bytes)
+    for source in scan.source_files():
+        source_bytes = source.source_bytes
+        functions, rel = source.functions, source.rel
         source_text = source_bytes.decode("utf-8", errors="replace")
 
         if not functions:
             # Still check for dead version guards even without functions.
-            files_analyzed += 1
-            try:
-                rel = str(filepath.relative_to(project_root))
-            except ValueError:
-                rel = str(filepath)
+            scan.mark_analyzed(source)
             for f in _check_dead_version_guards(source_text, min_python):
                 f["file"] = rel
                 findings.append(f)
             continue
 
-        files_analyzed += 1
-        try:
-            rel = str(filepath.relative_to(project_root))
-        except ValueError:
-            rel = str(filepath)
-
-        total_functions += len(functions)
+        scan.mark_analyzed(source)
 
         for checker_result in [
             _check_removed_api(functions, source_bytes, api_data, min_python),
@@ -284,27 +260,7 @@ def analyze(target: str, *, max_files: int = 0,
                 f["file"] = rel
                 findings.append(f)
 
-    by_type = defaultdict(int)
-    by_confidence = defaultdict(int)
-    for f in findings:
-        by_type[f["type"]] += 1
-        by_confidence[f["confidence"]] += 1
-
-    result = {
-        "project_root": str(project_root),
-        "scan_root": str(scan_root),
-        "min_python": min_python,
-        "functions_analyzed": total_functions,
-        "files_analyzed": files_analyzed,
-        "findings": findings,
-        "summary": {
-            "total_findings": len(findings),
-            "by_type": dict(by_type),
-            "by_confidence": dict(by_confidence),
-        },
-    }
-    result["skipped_files"] = skipped
-    return result
+    return scan.result(findings, header={"min_python": min_python})
 
 
 def main() -> None:
@@ -331,7 +287,7 @@ def main() -> None:
         json.dump(result, sys.stdout, indent=2)
         sys.stdout.write("\n")
     except Exception as e:
-        json.dump({"error": str(e), "type": type(e).__name__}, sys.stdout, indent=2)
+        json.dump(error_result(e), sys.stdout, indent=2)
         sys.stdout.write("\n")
         sys.exit(1)
 
