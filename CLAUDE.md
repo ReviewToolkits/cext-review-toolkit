@@ -29,6 +29,9 @@ python -m unittest discover tests -v
 # Run a specific test file
 python -m unittest tests.test_scan_refcounts -v
 
+# Scanner benchmark: labelled true/false positives per scanner (see tests/benchmark/README.md)
+python tests/benchmark/run_benchmark.py
+
 # Run a single script standalone (all output JSON to stdout)
 python plugins/cext-review-toolkit/scripts/scan_refcounts.py /path/to/extension.c
 python plugins/cext-review-toolkit/scripts/discover_extension.py /path/to/project
@@ -143,6 +146,7 @@ Important calibration: module state issues (single-phase init, global state) are
 - 1 setup.py template: SETUP_PY_TEMPLATE
 - Tests create temporary directories with C files, run scripts on them, and check JSON output
 - `import_script(name)` loads scripts from `plugins/cext-review-toolkit/scripts/` via importlib
+- `tests/benchmark/` holds labelled C cases for the refcount, error-path and NULL-safety scanners, with a baseline of known false positives and misses. `tests/test_benchmark.py` fails when a result differs from `baseline.json`; update it with `python tests/benchmark/run_benchmark.py --update-baseline` after a scanner change
 
 ## Adding a new analysis script
 
