@@ -5,9 +5,9 @@ Requires tree-sitter-cython (devdanzin fork).
 
 import unittest
 
-from helpers import import_script, TempExtension
+from helpers import import_optional_script, TempExtension
 
-q5 = import_script("scan_cython_nogil_pyobject")
+q5 = import_optional_script("scan_cython_nogil_pyobject", "tree-sitter-cython")
 
 
 # Bug fixture: Python ops inside cdef ... nogil: body without with-gil.

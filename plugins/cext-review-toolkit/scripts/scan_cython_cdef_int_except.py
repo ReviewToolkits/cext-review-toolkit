@@ -35,7 +35,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import cython_ast_utils as u
+try:
+    import cython_ast_utils as u
+except ImportError as e:
+    if __name__ != "__main__":
+        raise
+    json.dump({"error": str(e), "type": "ImportError"}, sys.stdout, indent=2)
+    sys.exit(1)
 
 # Integer-typed return types we care about. These are the Cython types where
 # the silent-noexcept rule matters because callers/callbacks check return values.

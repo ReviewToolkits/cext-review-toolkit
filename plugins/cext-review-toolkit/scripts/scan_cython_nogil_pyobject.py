@@ -41,7 +41,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import cython_ast_utils as u
+try:
+    import cython_ast_utils as u
+except ImportError as e:
+    if __name__ != "__main__":
+        raise
+    json.dump({"error": str(e), "type": "ImportError"}, sys.stdout, indent=2)
+    sys.exit(1)
 
 # Python-level builtins whose use in a nogil scope is almost certainly wrong.
 # Conservative list -- we'd rather miss some than flag every C function call.

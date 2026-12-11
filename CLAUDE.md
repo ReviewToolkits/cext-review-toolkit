@@ -14,6 +14,7 @@ Key architectural difference: uses Tree-sitter for C parsing (not regex), enabli
 - Python 3.10+
 - `tree-sitter` and `tree-sitter-c`: `pip install tree-sitter tree-sitter-c`
 - `tree-sitter-cpp` (optional): `pip install tree-sitter-cpp` — enables C++ file parsing
+- `tree-sitter-cython` (optional): the devdanzin fork, only for the `scan_cython_*` scripts. Without it their tests are skipped. CI installs a pinned commit; see `.github/workflows/tests.yml`
 - `clang-tidy` and `cppcheck` (optional): system packages — enables external tool cross-referencing
 - No other dependencies — all scripts use only the standard library plus tree-sitter
 

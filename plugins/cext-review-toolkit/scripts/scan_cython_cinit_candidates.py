@@ -64,7 +64,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import cython_ast_utils as u
+try:
+    import cython_ast_utils as u
+except ImportError as e:
+    if __name__ != "__main__":
+        raise
+    json.dump({"error": str(e), "type": "ImportError"}, sys.stdout, indent=2)
+    sys.exit(1)
 
 # Free/decref calls that, if present in __init__, suggest the developer is
 # already handling old-value cleanup before reassigning.

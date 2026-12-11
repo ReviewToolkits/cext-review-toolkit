@@ -5,9 +5,9 @@ Requires tree-sitter-cython (devdanzin fork).
 
 import unittest
 
-from helpers import import_script, TempExtension
+from helpers import import_optional_script, TempExtension
 
-q1 = import_script("scan_cython_cdef_int_except")
+q1 = import_optional_script("scan_cython_cdef_int_except", "tree-sitter-cython")
 
 
 # Bug fixture: cdef int callbacks without except clauses.
