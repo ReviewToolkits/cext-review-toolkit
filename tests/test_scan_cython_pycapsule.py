@@ -5,9 +5,9 @@ Requires tree-sitter-cython (devdanzin fork).
 
 import unittest
 
-from helpers import import_script, TempExtension
+from helpers import import_optional_script, TempExtension
 
-q3 = import_script("scan_cython_pycapsule")
+q3 = import_optional_script("scan_cython_pycapsule", "tree-sitter-cython")
 
 
 # Bug fixture: capsules with NULL destructor.

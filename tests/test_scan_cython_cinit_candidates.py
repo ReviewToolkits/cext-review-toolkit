@@ -5,9 +5,9 @@ Requires tree-sitter-cython (devdanzin fork).
 
 import unittest
 
-from helpers import import_script, TempExtension
+from helpers import import_optional_script, TempExtension
 
-q4 = import_script("scan_cython_cinit_candidates")
+q4 = import_optional_script("scan_cython_cinit_candidates", "tree-sitter-cython")
 
 
 # Bug fixture: __init__ reassigns a field __cinit__ already populated, with

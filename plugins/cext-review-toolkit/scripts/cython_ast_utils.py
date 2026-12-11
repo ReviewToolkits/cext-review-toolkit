@@ -18,9 +18,7 @@ with the fixed parser.
 
 from __future__ import annotations
 
-import json
 import re
-import sys
 import warnings
 from pathlib import Path
 from typing import Iterable, Iterator
@@ -33,19 +31,15 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 try:
     import tree_sitter
     import tree_sitter_cython as _tscy
-except ImportError:
-    print(
-        json.dumps(
-            {
-                "error": "tree-sitter-cython not installed",
-                "install": (
-                    "pip install tree-sitter && "
-                    "pip install git+https://github.com/devdanzin/tree-sitter-cython.git@fix/grammar-gaps"
-                ),
-            }
-        )
-    )
-    sys.exit(1)
+except ImportError as e:
+    # Raise instead of exiting: importing this module must not end the process,
+    # so tests can skip when the optional parser is missing. The command-line
+    # scripts turn this into a JSON error (see scan_cython_*.py).
+    raise ImportError(
+        "tree-sitter-cython is not installed. Install it with: "
+        "pip install tree-sitter && "
+        "pip install git+https://github.com/devdanzin/tree-sitter-cython.git@fix/grammar-gaps"
+    ) from e
 
 CYTHON_LANGUAGE = tree_sitter.Language(_tscy.language())
 _parser = tree_sitter.Parser(CYTHON_LANGUAGE)
