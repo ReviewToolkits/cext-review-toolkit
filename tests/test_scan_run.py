@@ -391,6 +391,20 @@ class TestFindMergedFunctions(unittest.TestCase):
             [],
         )
 
+    def test_multi_line_macro_ending_in_bare_brace_is_not_flagged(self) -> None:
+        source = (
+            b"static Py_hash_t\nslice_hash(PySliceObject *v)\n{\n"
+            b"#define PART(com) { \\\n"
+            b"    lane = hash(v->com); \\\n"
+            b"    acc *= 3; \\\n"
+            b"}\n"
+            b"    PART(start);\n    return acc;\n}\n"
+        )
+        self.assertEqual(
+            tree_sitter_utils.find_merged_functions([self._function(1, 10)], source),
+            [],
+        )
+
     def test_k_and_r_brace_style_is_handled(self) -> None:
         source = b"int f(void) {\n    return 1;\n}\nint g(void) {\n    return 2;\n}\n"
         self.assertEqual(

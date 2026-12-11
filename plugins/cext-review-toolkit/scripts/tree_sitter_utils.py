@@ -1183,7 +1183,9 @@ def find_merged_functions(
     two functions (one early ``}``) and ignores a labelled block such as
     ``label: {`` at column 0 inside a function. Lines such as ``} while (0)``
     (macros defined inside a function) are not bare closing braces and are
-    ignored.
+    ignored. Lines that continue a multi-line preprocessor directive (the
+    previous line ends in a backslash) are skipped, because a macro body can
+    end in a bare ``}`` at column 0.
 
     A span length alone does not work: real functions can be over a thousand
     lines long, and a short function can be merged into a span of several
@@ -1196,6 +1198,8 @@ def find_merged_functions(
         depth = inner = 0
         for number in range(start, min(end, len(lines) + 1)):  # last line excluded
             line = lines[number - 1]
+            if number > 1 and lines[number - 2].rstrip(b"\r").endswith(b"\\"):
+                continue  # continuation of a multi-line macro or directive
             if _BARE_CLOSING_BRACE.match(line):
                 depth -= 1
                 if depth <= 0:
