@@ -27,11 +27,11 @@ static PyObject *
 buggy_deref_before_check(PyObject *self, PyObject *args)
 {
     PyObject *obj = PyObject_GetAttrString(self, "value");
-    Py_ssize_t refs = obj->ob_refcnt;  /* expect: deref_before_check var=obj */
+    PyTypeObject *type = obj->ob_type;  /* expect: deref_before_check var=obj */
     if (obj == NULL)
         return NULL;
     Py_DECREF(obj);
-    return PyLong_FromSsize_t(refs);
+    return PyLong_FromVoidPtr(type);
 }
 
 /* Same function that compares with NULL first. */
@@ -41,9 +41,9 @@ fixed_deref_before_check(PyObject *self, PyObject *args)
     PyObject *obj = PyObject_GetAttrString(self, "value");
     if (obj == NULL)
         return NULL;
-    Py_ssize_t refs = obj->ob_refcnt;
+    PyTypeObject *type = obj->ob_type;
     Py_DECREF(obj);
-    return PyLong_FromSsize_t(refs);
+    return PyLong_FromVoidPtr(type);
 }
 
 /* PyBytes_AS_STRING reads through a pointer that may be NULL. */

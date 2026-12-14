@@ -55,6 +55,11 @@ the markers together.
 
 ## Baseline
 
+`baseline.json` depends on how the tree-sitter grammars parse the cases, so CI
+installs them at the versions in `constraints.txt`; install with
+`pip install -c constraints.txt tree-sitter tree-sitter-c tree-sitter-cpp` to
+match it, and bump the pins deliberately.
+
 `baseline.json` lists every known false positive and miss as
 `case::function::finding type::variable`, with no line number so editing a
 case does not invalidate it. The check fails when:

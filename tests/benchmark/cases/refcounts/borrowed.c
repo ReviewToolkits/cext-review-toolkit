@@ -37,14 +37,12 @@ fixed_borrowed_across_call(PyObject *self, PyObject *args)
     return text;
 }
 
-/* The borrowed item is used before anything can run Python code. */
+/* The item is borrowed from the args tuple, which the caller keeps alive
+   for the whole call. */
 static PyObject *
-correct_borrowed_used_at_once(PyObject *self, PyObject *args)
+correct_borrowed_from_args(PyObject *self, PyObject *args)
 {
-    PyObject *list;
-    if (!PyArg_ParseTuple(args, "O", &list))
-        return NULL;
-    PyObject *item = PyList_GetItem(list, 0);
+    PyObject *item = PyTuple_GetItem(args, 0);
     if (item == NULL)
         return NULL;
     return PyObject_Repr(item);

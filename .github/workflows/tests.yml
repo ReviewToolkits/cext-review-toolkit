@@ -16,14 +16,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.14"]
+        python-version: ["3.10", "3.14", "3.15"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
-        run: python -m pip install tree-sitter tree-sitter-c tree-sitter-cpp
+        run: python -m pip install -c constraints.txt tree-sitter tree-sitter-c tree-sitter-cpp
       - name: Run tests
         run: python -m unittest discover -s tests
 
@@ -31,14 +31,15 @@ jobs:
     name: With Cython (Python 3.14)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
       - name: Install dependencies
         # devdanzin/tree-sitter-cython, branch fix/grammar-gaps, pinned to a commit.
         run: >
-          python -m pip install tree-sitter tree-sitter-c tree-sitter-cpp
+          python -m pip install -c constraints.txt
+          tree-sitter tree-sitter-c tree-sitter-cpp
           "git+https://github.com/devdanzin/tree-sitter-cython.git@b2f6fd00eb0b1941ec234e7c23ce8a864534757d"
       - name: Run tests
         shell: bash
