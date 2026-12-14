@@ -86,3 +86,115 @@ static PyTypeObject CounterType = {
     .tp_name = "benchmark.Counter",
     .tp_iternext = correct_iternext,
 };
+
+/* PyDict_GetItem returns NULL without an exception when the key is missing. */
+static PyObject *
+buggy_missing_key(PyObject *self, PyObject *args)
+{
+    PyObject *mapping, *key;
+    if (!PyArg_ParseTuple(args, "OO", &mapping, &key))
+        return NULL;
+    PyObject *value = PyDict_GetItem(mapping, key);
+    if (value == NULL) {
+        return NULL;  /* expect: return_without_exception */
+    }
+    Py_INCREF(value);
+    return value;
+}
+
+/* A missing key is not an error for PyDict_GetItemRef: it returns 0 and sets
+   no exception. Only a negative result comes with an exception. */
+static PyObject *
+buggy_item_ref_missing(PyObject *self, PyObject *args)
+{
+    PyObject *mapping, *key, *value;
+    if (!PyArg_ParseTuple(args, "OO", &mapping, &key))
+        return NULL;
+    int found = PyDict_GetItemRef(mapping, key, &value);
+    if (found < 0)
+        return NULL;
+    if (found == 0) {
+        return NULL;  /* expect: return_without_exception */
+    }
+    return value;
+}
+
+/* The last assignment to the variable is a lookup that fails silently. */
+static PyObject *
+buggy_reassigned_to_silent_lookup(PyObject *self, PyObject *args)
+{
+    PyObject *mapping, *key;
+    if (!PyArg_ParseTuple(args, "OO", &mapping, &key))
+        return NULL;
+    PyObject *item = PyObject_GetItem(mapping, key);
+    Py_XDECREF(item);
+    item = PyDict_GetItem(mapping, key);
+    if (item == NULL) {
+        return NULL;  /* expect: return_without_exception */
+    }
+    Py_INCREF(item);
+    return item;
+}
+
+/* A failed PyObject_GetIter has already set an exception. */
+static PyObject *
+correct_get_iter_failure(PyObject *self, PyObject *iterable)
+{
+    PyObject *it = PyObject_GetIter(iterable);
+    if (it == NULL)
+        return NULL;
+    return it;
+}
+
+/* A negative result from PyObject_RichCompareBool comes with an exception. */
+static PyObject *
+correct_compare_failure(PyObject *self, PyObject *args)
+{
+    PyObject *a, *b;
+    if (!PyArg_ParseTuple(args, "OO", &a, &b))
+        return NULL;
+    int equal = PyObject_RichCompareBool(a, b, Py_EQ);
+    if (equal < 0)
+        return NULL;
+    return PyBool_FromLong(equal);
+}
+
+/* PyErr_Occurred() is true on this path, so an exception is pending. */
+static PyObject *
+correct_pending_exception(PyObject *self, PyObject *args)
+{
+    long n = PyLong_AsLong(args);
+    if (n == -1 && PyErr_Occurred())
+        return NULL;
+    return PyLong_FromLong(n);
+}
+
+/* The same test negated: NULL is returned when no exception is pending. */
+static PyObject *
+buggy_no_pending_exception(PyObject *self, PyObject *args)
+{
+    long n = PyLong_AsLong(args);
+    if (!PyErr_Occurred()) {
+        return NULL;  /* expect: return_without_exception */
+    }
+    return PyLong_FromLong(n);
+}
+
+/* A tp_iternext function installed through a type spec may return NULL
+   without an exception to end the iteration. */
+static PyObject *
+correct_spec_iternext(PyObject *self)
+{
+    return NULL;
+}
+
+static PyType_Slot spec_slots[] = {
+    {Py_tp_iternext, correct_spec_iternext},
+    {0, NULL},
+};
+
+static PyType_Spec spec = {
+    .name = "benchmark.SpecIterator",
+    .flags = Py_TPFLAGS_DEFAULT,
+    .slots = spec_slots,
+};
