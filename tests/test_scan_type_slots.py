@@ -644,5 +644,54 @@ class TestMethodSignatures(unittest.TestCase):
             self.assertEqual(len(mismatches), 0)
 
 
+class TestFindIternextFunctions(unittest.TestCase):
+    """find_iternext_functions reads tp_iternext from both type forms."""
+
+    def _names(self, code):
+        utils = import_script("tree_sitter_utils")
+        source_bytes = code.encode()
+        tree = utils.parse_bytes(source_bytes)
+        functions = utils.extract_functions(tree, source_bytes)
+        return type_slots.find_iternext_functions(tree, source_bytes, functions)
+
+    def test_static_type_with_cast(self):
+        code = """\
+#include <Python.h>
+static PyObject *it_next(PyObject *self) { return NULL; }
+static PyTypeObject T = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "t.T",
+    .tp_iternext = (iternextfunc)it_next,
+};
+"""
+        self.assertEqual(self._names(code), {"it_next"})
+
+    def test_type_spec_slot(self):
+        code = """\
+#include <Python.h>
+static PyObject *it_next(PyObject *self) { return NULL; }
+static PyType_Slot slots[] = {
+    {Py_tp_iternext, it_next},
+    {0, NULL},
+};
+static PyType_Spec spec = {
+    .name = "t.T",
+    .flags = Py_TPFLAGS_DEFAULT,
+    .slots = slots,
+};
+"""
+        self.assertEqual(self._names(code), {"it_next"})
+
+    def test_no_iternext(self):
+        code = """\
+#include <Python.h>
+static PyTypeObject T = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "t.T",
+};
+"""
+        self.assertEqual(self._names(code), set())
+
+
 if __name__ == "__main__":
     unittest.main()

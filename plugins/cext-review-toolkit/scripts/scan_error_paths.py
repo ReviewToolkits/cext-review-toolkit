@@ -29,6 +29,7 @@ from scan_common import (
     PYARG_PARSE_APIS,
     parse_common_args,
 )
+from scan_type_slots import find_iternext_functions
 
 
 _PYERR_SET_APIS = {
@@ -43,6 +44,40 @@ _PYERR_SET_APIS = {
     "PyErr_SetFromErrnoWithFilename",
     "PyErr_SetFromWindowsErr",
 }
+
+# APIs that can return NULL without setting an exception, so a NULL check on
+# their result does not show that an exception is pending. Each one is
+# documented that way in the CPython C-API reference.
+_FAILS_WITHOUT_EXCEPTION = {
+    "PyIter_Next",  # NULL at exhaustion
+    "PyDict_GetItem",  # NULL for a missing key
+    "PyDict_GetItemString",
+    "PyDict_GetItemWithError",  # NULL, no exception, when the key is absent
+    "PySys_GetObject",  # NULL when the name is not found
+    "PyImport_GetModule",  # NULL when the module is not imported yet
+}
+
+# Functions that only adjust a reference count and return their argument, so
+# a NULL result never comes from a failure.
+_CANNOT_FAIL_APIS = {"Py_NewRef", "Py_XNewRef"}
+
+# int-returning APIs where 0 is a normal result (key missing, iterator
+# exhausted, key inserted) and only a negative return is an error. A `!` test
+# on their result is not an error test.
+_NEGATIVE_ONLY_ERROR_APIS = {
+    "PyDict_GetItemRef",
+    "PyDict_GetItemStringRef",
+    "PyDict_Pop",
+    "PyDict_PopString",
+    "PyDict_SetDefaultRef",
+    "PyIter_NextItem",
+}
+
+# Calls that are only made when an exception is known to be pending.
+_EXCEPTION_PROBE_APIS = {"PyErr_Occurred", "PyErr_ExceptionMatches"}
+
+_NULL_ERROR_TEST = re.compile(r"==\s*NULL|NULL\s*==|!\s*\w")
+_NEGATIVE_ERROR_TEST = re.compile(r"<\s*0\b|==\s*-\s*1\b|(?:^|[\s(!&|])-1\s*==")
 
 _CLEANUP_APIS = {
     "Py_DECREF",
@@ -137,40 +172,115 @@ def _check_missing_null_check(func, source_bytes, api_tables):
     return findings
 
 
+def _is_negated(call_node, source_bytes: bytes) -> bool:
+    """Check if a call is the operand of a logical `!`."""
+    prefix = source_bytes[max(0, call_node.start_byte - 32) : call_node.start_byte]
+    return bool(re.search(rb"!\s*\(*\s*$", prefix))
+
+
+def _failure_test_proves_exception(
+    name: str,
+    null_test: bool,
+    negative_test: bool,
+    new_ref_apis: set[str],
+    no_proof: set[str],
+) -> bool:
+    """Check if testing the failure of API `name` implies a pending exception.
+
+    `null_test` is a NULL / `!x` test and `negative_test` is a `< 0` / `== -1`
+    test. A PyArg_Parse* call fails with exception set and returns 0, so a `!`
+    test proves it. Other Py* APIs set an exception on failure unless they are
+    in `no_proof`: APIs that cannot raise, borrowed-reference getters and
+    macros, and APIs that can fail silently.
+    """
+    if name in PYARG_PARSE_APIS:
+        return null_test
+    if name in no_proof:
+        return False
+    if not (name in new_ref_apis or re.fullmatch(r"_?Py\w*", name)):
+        return False
+    if negative_test:
+        return True
+    if name in _NEGATIVE_ONLY_ERROR_APIS:
+        return False
+    return null_test
+
+
+def _condition_proves_exception(
+    cond,
+    all_calls: list[dict],
+    new_ref_apis: set[str],
+    no_proof: set[str],
+    source_bytes: bytes,
+    ret_byte: int,
+) -> bool:
+    """Check if an if-condition shows that an exception is set when it is true."""
+    cond_text = get_node_text(cond, source_bytes)
+    null_test = bool(_NULL_ERROR_TEST.search(cond_text))
+    negative_test = bool(_NEGATIVE_ERROR_TEST.search(cond_text))
+
+    # A call made directly in the condition: `if (!PyArg_ParseTuple(...))`,
+    # `if (PyList_Append(...) < 0)`, `if (PyErr_Occurred())`.
+    for call in find_calls_in_scope(cond, source_bytes):
+        name = call["function_name"]
+        if name in _EXCEPTION_PROBE_APIS:
+            if not _is_negated(call["node"], source_bytes):
+                return True
+            continue
+        if _failure_test_proves_exception(
+            name, null_test, negative_test, new_ref_apis, no_proof
+        ):
+            return True
+
+    if not (null_test or negative_test):
+        return False
+
+    # A variable in the condition, judged by the last call assigned to it
+    # before the return.
+    last_assigned: dict[str, str] = {}
+    for ac in all_calls:
+        if ac["start_byte"] >= ret_byte:
+            break
+        var = find_assigned_variable(ac["node"], source_bytes)
+        if var:
+            last_assigned[var] = ac["function_name"]
+    return any(
+        re.search(r"\b" + re.escape(var) + r"\b", cond_text)
+        and _failure_test_proves_exception(
+            name, null_test, negative_test, new_ref_apis, no_proof
+        )
+        for var, name in last_assigned.items()
+    )
+
+
 def _is_guarded_by_exception_setting_api(
     ret_node,
     body,
     all_calls: list[dict],
     new_ref_apis: set[str],
+    no_proof: set[str],
     source_bytes: bytes,
     ret_byte: int,
 ) -> bool:
-    """Check if a return is inside a NULL-check for an exception-setting API.
+    """Check if a return is inside an error check that implies an exception.
 
-    Walks up the AST from the return statement looking for an enclosing
-    if-statement whose condition tests a variable assigned from a
-    new-reference or PyArg_Parse API call (which set their own exceptions).
+    Looks at the nearest enclosing if-statement. Its condition must test the
+    failure of an API that sets an exception, either as a call in the
+    condition or through a variable assigned from such a call.
     """
     parent = ret_node.parent
     while parent and parent != body:
         if parent.type == "if_statement":
             cond = parent.child_by_field_name("condition")
             if cond:
-                cond_text = get_node_text(cond, source_bytes)
-                if re.search(r"==\s*NULL|!\s*\w", cond_text):
-                    for ac in all_calls:
-                        if ac["start_byte"] >= ret_byte:
-                            break
-                        if (
-                            ac["function_name"] in new_ref_apis
-                            or ac["function_name"] in PYARG_PARSE_APIS
-                        ):
-                            var = find_assigned_variable(ac["node"], source_bytes)
-                            if var and re.search(
-                                r"\b" + re.escape(var) + r"\b",
-                                cond_text,
-                            ):
-                                return True
+                return _condition_proves_exception(
+                    cond,
+                    all_calls,
+                    new_ref_apis,
+                    no_proof,
+                    source_bytes,
+                    ret_byte,
+                )
             break
         parent = parent.parent
     return False
@@ -181,6 +291,12 @@ def _check_return_without_exception(func, source_bytes, api_tables):
     findings = []
     body = func["body_node"]
     new_ref_apis = set(api_tables["new_ref_apis"])
+    no_proof = (
+        _apis_that_cannot_clobber(api_tables)
+        | set(api_tables["borrowed_ref_apis"])
+        | _FAILS_WITHOUT_EXCEPTION
+        | _CANNOT_FAIL_APIS
+    )
 
     returns_pyobject = "PyObject" in func["return_type"]
     returns_int = func["return_type"].strip() in ("int", "static int")
@@ -206,7 +322,7 @@ def _check_return_without_exception(func, source_bytes, api_tables):
             continue
 
         if _is_guarded_by_exception_setting_api(
-            ret["node"], body, all_calls, new_ref_apis, source_bytes, ret_byte
+            ret["node"], body, all_calls, new_ref_apis, no_proof, source_bytes, ret_byte
         ):
             continue
 
@@ -516,6 +632,10 @@ def analyze(target: str, *, max_files: int = 0) -> dict:
 
         scan.mark_analyzed(source)
 
+        # A tp_iternext function returns NULL without an exception to end the
+        # iteration, so a bare `return NULL` there is not an error.
+        iternext_funcs = find_iternext_functions(tree, source_bytes, functions)
+
         for func in functions:
             for checker in (
                 _check_missing_null_check,
@@ -524,6 +644,11 @@ def analyze(target: str, *, max_files: int = 0) -> dict:
                 _check_unchecked_pyarg_parse,
                 _check_tristate_bool_confusion,
             ):
+                if (
+                    checker is _check_return_without_exception
+                    and func["name"] in iternext_funcs
+                ):
+                    continue
                 for f in checker(func, source_bytes, api_tables):
                     f["file"] = rel
                     if is_suppressed_by_comment(source_bytes, tree, f.get("line", 0)):
