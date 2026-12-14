@@ -1,15 +1,14 @@
 """Tests for cython_ast_utils.py — Tree-sitter-cython parsing utilities.
 
-Requires tree-sitter-cython (devdanzin fork). If not installed, this test
-module fails to collect -- matching the project convention for tests that
-need a parser dependency (see test_tree_sitter_utils.py).
+Requires tree-sitter-cython (devdanzin fork). If it is not installed, the
+whole module is skipped.
 """
 
 import unittest
 
-from helpers import import_script
+from helpers import import_optional_script
 
-u = import_script("cython_ast_utils")
+u = import_optional_script("cython_ast_utils", "tree-sitter-cython")
 
 
 class TestParsing(unittest.TestCase):

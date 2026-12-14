@@ -4,6 +4,7 @@ import importlib.util
 import os
 import shutil
 import tempfile
+import unittest
 from pathlib import Path
 
 
@@ -14,6 +15,22 @@ def import_script(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def import_optional_script(name: str, requirement: str):
+    """Import a script that needs an optional dependency, or skip the module.
+
+    ``requirement`` is the dependency's name as it appears in the script's
+    ImportError message. Raised at module level, ``unittest.SkipTest`` skips
+    the whole test module instead of failing collection. Any other ImportError
+    is a real problem and is raised as usual.
+    """
+    try:
+        return import_script(name)
+    except ImportError as e:
+        if requirement not in str(e):
+            raise
+        raise unittest.SkipTest(f"{requirement} is not installed") from e
 
 
 class TempExtension:

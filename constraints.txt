@@ -1,0 +1,10 @@
+# Versions used by CI. Install with `pip install -c constraints.txt ...` so
+# local results match CI. tests/benchmark/baseline.json depends on how these
+# grammars parse the benchmark cases: bump them deliberately and re-run
+# `python tests/benchmark/run_benchmark.py`.
+# tree-sitter 0.27.0 needs Python 3.11 or newer; 3.10 gets the last release
+# that supports it.
+tree-sitter==0.27.0; python_version >= "3.11"
+tree-sitter==0.26.1; python_version < "3.11"
+tree-sitter-c==0.24.2
+tree-sitter-cpp==0.23.4

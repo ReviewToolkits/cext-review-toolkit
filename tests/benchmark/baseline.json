@@ -1,0 +1,27 @@
+{
+  "false_positives": [
+    "error_paths/exceptions.c::correct_append_failure::return_without_exception::-",
+    "error_paths/exceptions.c::correct_iternext::return_without_exception::-",
+    "error_paths/exceptions.c::correct_parse_failure::return_without_exception::-",
+    "error_paths/unchecked_results.c::fixed_unchecked_parse::return_without_exception::-",
+    "refcounts/borrowed.c::buggy_borrowed_across_call::potential_leak_on_error::res",
+    "refcounts/borrowed.c::fixed_borrowed_across_call::borrowed_ref_across_call::item",
+    "refcounts/borrowed.c::fixed_borrowed_across_call::potential_leak_on_error::res",
+    "refcounts/leaks.c::buggy_leak_on_error::potential_leak_on_error::first",
+    "refcounts/leaks.c::buggy_leak_on_error::potential_leak_on_error::second",
+    "refcounts/leaks.c::correct_cleanup::potential_leak_on_error::item",
+    "refcounts/leaks.c::correct_cleanup::potential_leak_on_error::result",
+    "refcounts/leaks.c::fixed_leak_on_error::potential_leak_on_error::first",
+    "refcounts/leaks.c::fixed_leak_on_error::potential_leak_on_error::second",
+    "refcounts/stolen.c::buggy_decref_after_steal::potential_leak_on_error::item",
+    "refcounts/stolen.c::buggy_decref_after_steal::potential_leak_on_error::list",
+    "refcounts/stolen.c::buggy_double_free_on_error::potential_leak_on_error::item",
+    "refcounts/stolen.c::buggy_double_free_on_error::potential_leak_on_error::list",
+    "refcounts/stolen.c::correct_steal::potential_leak_on_error::list",
+    "refcounts/stolen.c::fixed_double_free_on_error::potential_leak_on_error::list"
+  ],
+  "missed": [
+    "error_paths/exceptions.c::buggy_exception_on_one_branch::return_without_exception::-",
+    "error_paths/exceptions.c::buggy_iterator_exhausted::return_without_exception::-"
+  ]
+}
