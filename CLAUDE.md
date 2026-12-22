@@ -88,6 +88,8 @@ All scripts live in `plugins/cext-review-toolkit/scripts/`. Every analysis scrip
 | `scan_gil_usage.py` | ~300 | GIL discipline (mismatched macros, API without GIL, blocking with GIL, free-threading) |
 | `scan_module_state.py` | ~320 | Module init and state (single-phase init, global state, missing traverse) |
 | `scan_type_slots.py` | ~430 | Type definitions (dealloc, traverse, richcompare, flags, heap types) |
+| `ownership_rules.py` | ~80 | Loads `data/ownership_rules.json`; `flat_list()` gives plain name lists per version (stdlib only) |
+| `generate_ownership_rules.py` | ~280 | Builds `data/ownership_rules.json` from the vendored `refcounts.dat` files and overrides |
 | `measure_c_complexity.py` | ~250 | Function complexity scoring |
 | `analyze_history.py` | ~520 | Git history analysis (similar bugs, churn prioritization) |
 | `discover_extension.py` | ~420 | Extension project layout detection |
@@ -98,7 +100,8 @@ All scripts live in `plugins/cext-review-toolkit/scripts/`. Every analysis scrip
 **Script calling convention:** Every analysis script exposes `analyze(target: str, *, max_files: int = 0) -> dict` and a `main()` that outputs JSON to stdout. Exception: `analyze_history.py` takes `argv` to match code-review-toolkit conventions.
 
 **Data files** in `plugins/cext-review-toolkit/data/`:
-- `api_tables.json` — NEW_REF_APIS, BORROWED_REF_APIS, STEAL_REF_APIS
+- `api_tables.json` — NEW_REF_APIS, BORROWED_REF_APIS, STEAL_REF_APIS (hand-written; the scanners read this)
+- `ownership_rules.json` — generated: each C API once, with the CPython versions (3.13, 3.14, 3.15, main) each rule applies to. Built from `sources/refcounts/*.dat` (vendored `refcounts.dat`, see `sources.json` for tag, commit and sha256) plus `ownership_overrides.json` (reviewed corrections that cite docs). Do not edit by hand: run `scripts/generate_ownership_rules.py` (`--check` fails if out of date, `--compare` reports where `api_tables.json` disagrees). Not used by the scanners yet
 - `deprecated_apis.json` — deprecated APIs with version and replacement
 - `stable_abi.json` — functions in the stable ABI
 - `limited_api_headers.json` — headers permitted under Py_LIMITED_API

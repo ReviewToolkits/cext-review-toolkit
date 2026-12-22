@@ -1,0 +1,99 @@
+{
+  "_comment": [
+    "Reviewed corrections and additions to the vendored refcounts.dat data.",
+    "Every entry needs a 'source' (docs URL or CPython source) and a 'note'.",
+    "The generator stops if an entry no longer matches the vendored data, so",
+    "an entry that upstream has fixed is noticed and can be removed."
+  ],
+  "name_corrections": [
+    {
+      "versions": ["3.15", "main"],
+      "line": 1476,
+      "found": "PyModule_ExecDef",
+      "name": "PyModule_Exec",
+      "source": "https://docs.python.org/3/c-api/module.html",
+      "note": "The line follows the PyModule_Exec return line and describes its module parameter."
+    },
+    {
+      "versions": ["3.15", "main"],
+      "line": 1518,
+      "found": "PyModule_GetToken",
+      "name": "PyModule_GetStateSize",
+      "source": "https://docs.python.org/3/c-api/module.html",
+      "note": "The Py_ssize_t** result line follows the PyModule_GetStateSize lines, not PyModule_GetToken."
+    }
+  ],
+  "rules": [
+    {
+      "api": "PyIter_Next",
+      "failure": {"without_exception": true},
+      "source": "https://docs.python.org/3/c-api/iter.html",
+      "note": "Returns NULL without an exception when the iterator is exhausted."
+    },
+    {
+      "api": "PyDict_GetItem",
+      "failure": {"without_exception": true},
+      "source": "https://docs.python.org/3/c-api/dict.html",
+      "note": "Returns NULL for a missing key without setting an exception."
+    },
+    {
+      "api": "PyDict_GetItemString",
+      "failure": {"without_exception": true},
+      "source": "https://docs.python.org/3/c-api/dict.html",
+      "note": "Returns NULL for a missing key without setting an exception."
+    },
+    {
+      "api": "PyDict_GetItemWithError",
+      "failure": {"without_exception": true},
+      "source": "https://docs.python.org/3/c-api/dict.html",
+      "note": "Returns NULL without an exception when the key is absent; NULL with an exception on error."
+    },
+    {
+      "api": "PySys_GetObject",
+      "failure": {"without_exception": true},
+      "source": "https://docs.python.org/3/c-api/sys.html",
+      "note": "Returns NULL without an exception when the name is not found."
+    },
+    {
+      "api": "PyImport_GetModule",
+      "failure": {"without_exception": true},
+      "source": "https://docs.python.org/3/c-api/import.html",
+      "note": "Returns NULL without an exception when the module is not imported yet."
+    },
+    {
+      "api": "PyList_SetItem",
+      "param": "item",
+      "transfer": "steals",
+      "source": "https://docs.python.org/3/c-api/list.html",
+      "note": "Steals a reference to item, even on error."
+    },
+    {
+      "api": "PyList_SET_ITEM",
+      "param": "o",
+      "transfer": "steals",
+      "source": "https://docs.python.org/3/c-api/list.html",
+      "note": "Macro; steals a reference to the item and returns void."
+    },
+    {
+      "api": "PyTuple_SetItem",
+      "param": "o",
+      "transfer": "steals",
+      "source": "https://docs.python.org/3/c-api/tuple.html",
+      "note": "Steals a reference to o. The docs do not say whether that holds on failure."
+    },
+    {
+      "api": "PyTuple_SET_ITEM",
+      "param": "o",
+      "transfer": "steals",
+      "source": "https://docs.python.org/3/c-api/tuple.html",
+      "note": "Macro; steals a reference to o and returns void."
+    },
+    {
+      "api": "PyModule_AddObject",
+      "param": "value",
+      "transfer": "steals_on_success",
+      "source": "https://docs.python.org/3/c-api/module.html",
+      "note": "Releases the reference only on success; on failure the caller must Py_XDECREF(value). refcounts.dat lists this argument as +1."
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "_comment": "Where each vendored refcounts.dat comes from. Edit by hand when refreshing; scripts/generate_ownership_rules.py checks the sha256 values.",
+  "upstream": "https://github.com/python/cpython",
+  "path": "Doc/data/refcounts.dat",
+  "sources": [
+    {
+      "version": "3.13",
+      "ref": "v3.13.18",
+      "commit": "0d4bd512fc429e3d4eacdd113c975e161f21644d",
+      "file": "3.13.dat",
+      "sha256": "4b9d7ebc2c06102b29a2fa3dbb418d75eba486fd76c79093c9213ca5319f7878"
+    },
+    {
+      "version": "3.14",
+      "ref": "v3.14.11",
+      "commit": "28de0e370c679378fe11ef1de8aecc6df1329e99",
+      "file": "3.14.dat",
+      "sha256": "6965b0e9e2b0b8d64347c49b80f1f2a1dca090869783d2c214b0e15e850984c2"
+    },
+    {
+      "version": "3.15",
+      "ref": "v3.15.3",
+      "commit": "3c3c05ec04b647b404a16fc93ec6ab8bd2e1e2d3",
+      "file": "3.15.dat",
+      "sha256": "1e5b4909be4522c1012ca4382015253158d18f0c2876cb7ac4aac69c3a3f8698"
+    },
+    {
+      "version": "main",
+      "ref": "715add85b11b91022003c201dbc0f91b05de106d",
+      "commit": "715add85b11b91022003c201dbc0f91b05de106d",
+      "file": "main.dat",
+      "sha256": "2a07d355ff8d6ffb1b1244d20d4065b49cbbd764bd72575ab224c8cebd7811f6"
+    }
+  ]
+}
