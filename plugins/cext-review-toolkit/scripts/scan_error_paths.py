@@ -29,6 +29,7 @@ from scan_common import (
     PYARG_PARSE_APIS,
     parse_common_args,
 )
+from scan_type_slots import find_iternext_functions
 
 
 _PYERR_SET_APIS = {
@@ -43,6 +44,81 @@ _PYERR_SET_APIS = {
     "PyErr_SetFromErrnoWithFilename",
     "PyErr_SetFromWindowsErr",
 }
+
+# APIs that can return NULL without setting an exception, so a NULL check on
+# their result does not show that an exception is pending. Each one is
+# documented that way in the CPython C-API reference.
+_FAILS_WITHOUT_EXCEPTION = {
+    "PyIter_Next",  # NULL at exhaustion
+    "PyDict_GetItem",  # NULL for a missing key
+    "PyDict_GetItemString",
+    "PyDict_GetItemWithError",  # NULL, no exception, when the key is absent
+    "PySys_GetObject",  # NULL when the name is not found
+    "PyImport_GetModule",  # NULL when the module is not imported yet
+}
+
+# Functions that only adjust a reference count and return their argument, so
+# a NULL result never comes from a failure.
+_CANNOT_FAIL_APIS = {"Py_NewRef", "Py_XNewRef"}
+
+# int-returning APIs where 0 is a normal result (key missing, iterator
+# exhausted, key inserted) and only a negative return is an error. A `!` test
+# on their result is not an error test.
+_NEGATIVE_ONLY_ERROR_APIS = {
+    "PyDict_GetItemRef",
+    "PyDict_GetItemStringRef",
+    "PyDict_Pop",
+    "PyDict_PopString",
+    "PyDict_SetDefaultRef",
+    "PyIter_NextItem",
+}
+
+# Calls that are only made when an exception is known to be pending.
+_EXCEPTION_PROBE_APIS = {"PyErr_Occurred", "PyErr_ExceptionMatches"}
+
+# Old-style APIs that return -1 on error, where -1 (or another negative number)
+# can also be a real result. Only a PyErr_Occurred() test tells the two apart,
+# so `< 0` or `== -1` on their result does not show that an exception is set.
+_AMBIGUOUS_ERROR_VALUE_APIS = {
+    "PyLong_AsLong",
+    "PyLong_AsLongLong",
+    "PyLong_AsLongAndOverflow",
+    "PyLong_AsLongLongAndOverflow",
+    "PyLong_AsSsize_t",
+    "PyLong_AsSize_t",
+    "PyLong_AsInt",
+    "PyLong_AsUnsignedLong",
+    "PyLong_AsUnsignedLongLong",
+    "PyLong_AsUnsignedLongMask",
+    "PyLong_AsUnsignedLongLongMask",
+    "PyLong_AsDouble",
+    "PyLong_AsVoidPtr",
+    "PyFloat_AsDouble",
+    "PyNumber_AsSsize_t",
+    "PyComplex_RealAsDouble",
+    "PyComplex_ImagAsDouble",
+}
+
+# Predicates, macros and accessors that never set an exception, whatever the
+# value they return is tested against.
+_NEVER_RAISES_NAME = re.compile(
+    r"_?Py\w*_GET_\w+"
+    r"|_?Py\w*_Check(?:Exact)?"
+    r"|_?Py\w*_IsSubtype"
+    r"|Py_(?:SIZE|TYPE|REFCNT|IS_TYPE|Is\w*)"
+    r"|PyObject_(?:TypeCheck|HasAttr|HasAttrString)"
+)
+
+# int-returning mutators: 0 means success, so `!f(...)` is the good path.
+_STATUS_VERB_SUFFIX = re.compile(
+    r"PyModule_Add\w*|PySet_Add|PyType_Ready"
+    r"|\w+_(?:Append|Insert|Sort|Reverse|Extend|Merge|Update|Resize"
+    r"|SetItem(?:String)?|SetAttr(?:String)?|DelItem(?:String)?|DelAttr(?:String)?"
+    r"|SetSlice|DelSlice)"
+)
+
+_COMPARISON_OPS = {"==", "!=", "<", ">", "<=", ">="}
+_FLIPPED_OPS = {"<": ">", ">": "<", "<=": ">=", ">=": "<=", "==": "==", "!=": "!="}
 
 _CLEANUP_APIS = {
     "Py_DECREF",
@@ -137,41 +213,214 @@ def _check_missing_null_check(func, source_bytes, api_tables):
     return findings
 
 
+def _inside_call_arguments(node) -> bool:
+    """Check if a call is nested in another call's argument list."""
+    parent = node.parent
+    while parent and parent.type not in (
+        "expression_statement",
+        "declaration",
+        "compound_statement",
+        "if_statement",
+    ):
+        if parent.type == "argument_list":
+            return True
+        parent = parent.parent
+    return False
+
+
+def _last_assigned_calls(all_calls, source_bytes: bytes, ret_byte: int):
+    """Map each variable to the API of the last outermost call assigned to it.
+
+    Calls nested in another call's arguments are skipped: in
+    `list = PyList_New(Py_SIZE(seq))` the value of `list` comes from
+    PyList_New, not from Py_SIZE.
+    """
+    last: dict[str, str] = {}
+    for call in all_calls:
+        if call["start_byte"] >= ret_byte:
+            break
+        if _inside_call_arguments(call["node"]):
+            continue
+        var = find_assigned_variable(call["node"], source_bytes)
+        if var:
+            last[var.replace(" ", "")] = call["function_name"]
+    return last
+
+
+class _ExceptionProof:
+    """Decide whether an if-condition implies a pending exception.
+
+    The condition is read as a boolean expression and each test is applied to
+    the operand it is written on, so `n < 0` is judged by the API that
+    assigned `n` and not by some other call elsewhere in the condition.
+    """
+
+    def __init__(self, new_ref_apis, no_proof, last_assigned, source_bytes):
+        self.new_ref_apis = new_ref_apis
+        self.no_proof = no_proof
+        self.last_assigned = last_assigned
+        self.source = source_bytes
+
+    def _text(self, node) -> str:
+        return get_node_text(node, self.source).replace(" ", "")
+
+    def _strip(self, node):
+        while node.type == "parenthesized_expression" and node.named_child_count == 1:
+            node = node.named_children[0]
+        return node
+
+    def _operand_api(self, node) -> str | None:
+        """API behind an operand: a call, or a variable assigned from one."""
+        while True:
+            node = self._strip(node)
+            if node.type == "cast_expression":
+                node = node.child_by_field_name("value")
+            elif node.type == "assignment_expression":
+                node = node.child_by_field_name("right")
+            else:
+                break
+            if node is None:
+                return None
+        if node.type == "call_expression":
+            func = node.child_by_field_name("function")
+            if func is not None and func.type == "identifier":
+                return get_node_text(func, self.source)
+            return None
+        if node.type in ("identifier", "field_expression", "subscript_expression"):
+            return self.last_assigned.get(self._text(node))
+        return None
+
+    def _is_py_api(self, api: str) -> bool:
+        if api in self.no_proof or _NEVER_RAISES_NAME.fullmatch(api):
+            return False
+        return api in self.new_ref_apis or bool(re.fullmatch(r"_?Py\w*", api))
+
+    def _null_means_exception(self, api: str) -> bool:
+        """A NULL result, or a zero result for `!`, comes with an exception."""
+        if api in PYARG_PARSE_APIS:
+            return True
+        if api in _NEGATIVE_ONLY_ERROR_APIS or api in _TRISTATE_INT_APIS:
+            return False
+        if api in _AMBIGUOUS_ERROR_VALUE_APIS:
+            return False
+        if _STATUS_VERB_SUFFIX.fullmatch(api):
+            return False
+        return self._is_py_api(api)
+
+    def _negative_means_exception(self, api: str) -> bool:
+        """A negative result (`< 0`, `== -1`) comes with an exception."""
+        if api in PYARG_PARSE_APIS or api in _AMBIGUOUS_ERROR_VALUE_APIS:
+            return False
+        return self._is_py_api(api)
+
+    def implies(self, node, truth: bool) -> bool:
+        """Does `node` evaluating to `truth` imply that an exception is set?"""
+        node = self._strip(node)
+        if node.type == "unary_expression":
+            op = node.child_by_field_name("operator")
+            arg = node.child_by_field_name("argument")
+            if op is not None and get_node_text(op, self.source) == "!" and arg:
+                return self.implies(arg, not truth)
+            return False
+        if node.type == "binary_expression":
+            return self._binary(node, truth)
+        api = self._operand_api(node)
+        if api is None:
+            return False
+        if api in _EXCEPTION_PROBE_APIS:
+            return truth
+        if truth:
+            return False
+        # `!x` on a call or on a variable assigned from one.
+        return self._null_means_exception(api)
+
+    def _binary(self, node, truth: bool) -> bool:
+        op_node = node.child_by_field_name("operator")
+        left = node.child_by_field_name("left")
+        right = node.child_by_field_name("right")
+        if op_node is None or left is None or right is None:
+            return False
+        op = get_node_text(op_node, self.source)
+        if op == "&&":
+            parts = [self.implies(left, truth), self.implies(right, truth)]
+            return any(parts) if truth else all(parts)
+        if op == "||":
+            parts = [self.implies(left, truth), self.implies(right, truth)]
+            return all(parts) if truth else any(parts)
+        if op in _COMPARISON_OPS:
+            return self._comparison(left, op, right, truth)
+        return False
+
+    def _comparison(self, left, op: str, right, truth: bool) -> bool:
+        constants = ("NULL", "0", "-1")
+        left_text, right_text = self._text(left), self._text(right)
+        if left_text in constants and right_text not in constants:
+            left, right = right, left
+            left_text, right_text = right_text, left_text
+            op = _FLIPPED_OPS[op]
+        if right_text not in constants:
+            return False
+        api = self._operand_api(left)
+        if api is None:
+            return False
+
+        if op in ("==", "!="):
+            equal = (op == "==") == truth
+            if api in _EXCEPTION_PROBE_APIS:
+                # PyErr_Occurred() != NULL means an exception is set.
+                return right_text in ("NULL", "0") and not equal
+            if not equal:
+                # `PyList_Append(...) != 0`: a mutator that returns 0 on
+                # success has failed.
+                return right_text == "0" and bool(_STATUS_VERB_SUFFIX.fullmatch(api))
+            if right_text in ("NULL", "0"):
+                return self._null_means_exception(api)
+            return self._negative_means_exception(api)
+
+        # Ordering tests: only `< 0` and `<= -1` (or their negations) are
+        # error tests.
+        if (op, right_text) in (("<", "0"), ("<=", "-1")):
+            holds = truth
+        elif (op, right_text) in ((">=", "0"), (">", "-1")):
+            holds = not truth
+        else:
+            return False
+        return holds and self._negative_means_exception(api)
+
+
 def _is_guarded_by_exception_setting_api(
     ret_node,
     body,
     all_calls: list[dict],
     new_ref_apis: set[str],
+    no_proof: set[str],
     source_bytes: bytes,
     ret_byte: int,
 ) -> bool:
-    """Check if a return is inside a NULL-check for an exception-setting API.
+    """Check if a return is inside an error check that implies an exception.
 
-    Walks up the AST from the return statement looking for an enclosing
-    if-statement whose condition tests a variable assigned from a
-    new-reference or PyArg_Parse API call (which set their own exceptions).
+    Looks at the nearest enclosing if-statement. Its condition, read for the
+    branch the return is in, must test the failure of an API that sets an
+    exception, either as a call in the condition or through a variable
+    assigned from such a call.
     """
+    node = ret_node
     parent = ret_node.parent
     while parent and parent != body:
         if parent.type == "if_statement":
             cond = parent.child_by_field_name("condition")
-            if cond:
-                cond_text = get_node_text(cond, source_bytes)
-                if re.search(r"==\s*NULL|!\s*\w", cond_text):
-                    for ac in all_calls:
-                        if ac["start_byte"] >= ret_byte:
-                            break
-                        if (
-                            ac["function_name"] in new_ref_apis
-                            or ac["function_name"] in PYARG_PARSE_APIS
-                        ):
-                            var = find_assigned_variable(ac["node"], source_bytes)
-                            if var and re.search(
-                                r"\b" + re.escape(var) + r"\b",
-                                cond_text,
-                            ):
-                                return True
-            break
+            if cond is None:
+                return False
+            alternative = parent.child_by_field_name("alternative")
+            in_else = alternative is not None and node.id == alternative.id
+            proof = _ExceptionProof(
+                new_ref_apis,
+                no_proof,
+                _last_assigned_calls(all_calls, source_bytes, ret_byte),
+                source_bytes,
+            )
+            return proof.implies(cond, not in_else)
+        node = parent
         parent = parent.parent
     return False
 
@@ -181,6 +430,12 @@ def _check_return_without_exception(func, source_bytes, api_tables):
     findings = []
     body = func["body_node"]
     new_ref_apis = set(api_tables["new_ref_apis"])
+    no_proof = (
+        _apis_that_cannot_clobber(api_tables)
+        | set(api_tables["borrowed_ref_apis"])
+        | _FAILS_WITHOUT_EXCEPTION
+        | _CANNOT_FAIL_APIS
+    )
 
     returns_pyobject = "PyObject" in func["return_type"]
     returns_int = func["return_type"].strip() in ("int", "static int")
@@ -206,7 +461,7 @@ def _check_return_without_exception(func, source_bytes, api_tables):
             continue
 
         if _is_guarded_by_exception_setting_api(
-            ret["node"], body, all_calls, new_ref_apis, source_bytes, ret_byte
+            ret["node"], body, all_calls, new_ref_apis, no_proof, source_bytes, ret_byte
         ):
             continue
 
@@ -516,6 +771,10 @@ def analyze(target: str, *, max_files: int = 0) -> dict:
 
         scan.mark_analyzed(source)
 
+        # A tp_iternext function returns NULL without an exception to end the
+        # iteration, so a bare `return NULL` there is not an error.
+        iternext_funcs = find_iternext_functions(tree, source_bytes, functions)
+
         for func in functions:
             for checker in (
                 _check_missing_null_check,
@@ -524,6 +783,11 @@ def analyze(target: str, *, max_files: int = 0) -> dict:
                 _check_unchecked_pyarg_parse,
                 _check_tristate_bool_confusion,
             ):
+                if (
+                    checker is _check_return_without_exception
+                    and func["name"] in iternext_funcs
+                ):
+                    continue
                 for f in checker(func, source_bytes, api_tables):
                     f["file"] = rel
                     if is_suppressed_by_comment(source_bytes, tree, f.get("line", 0)):

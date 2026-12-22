@@ -417,5 +417,477 @@ class TestScanErrorPaths(unittest.TestCase):
             )
 
 
+def _return_without_exception_functions(code: str) -> set[str]:
+    """Names of functions with a return_without_exception finding."""
+    source = "#include <Python.h>\n\n" + code
+    with TempExtension({"t.c": source}) as root:
+        result = error_paths.analyze(str(root / "t.c"))
+    return {
+        f["function"]
+        for f in result["findings"]
+        if f["type"] == "return_without_exception"
+    }
+
+
+class TestReturnWithoutExceptionGuards(unittest.TestCase):
+    """An error check on an API that sets an exception is not a bug."""
+
+    def assertFlagged(self, code, name):
+        self.assertIn(name, _return_without_exception_functions(code))
+
+    def assertNotFlagged(self, code, name):
+        self.assertNotIn(name, _return_without_exception_functions(code))
+
+    def test_failed_pyarg_parse_in_condition(self):
+        code = """\
+static PyObject *
+f(PyObject *self, PyObject *args)
+{
+    int x;
+    if (!PyArg_ParseTuple(args, "i", &x))
+        return NULL;
+    return PyLong_FromLong(x);
+}
+"""
+        self.assertNotFlagged(code, "f")
+
+    def test_negative_status_call_in_condition(self):
+        code = """\
+static PyObject *
+f(PyObject *self, PyObject *list)
+{
+    if (PyList_Append(list, Py_None) < 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+g(PyObject *self, PyObject *list)
+{
+    if (-1 == PyList_Append(list, Py_None))
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static int
+h(PyObject *module)
+{
+    if (PyModule_AddIntConstant(module, "X", 1) < 0)
+        return -1;
+    return 0;
+}
+"""
+        found = _return_without_exception_functions(code)
+        self.assertEqual(found & {"f", "g", "h"}, set())
+
+    def test_variable_from_api_outside_the_new_reference_table(self):
+        code = """\
+static PyObject *
+f(PyObject *self, PyObject *iterable)
+{
+    PyObject *it = PyObject_GetIter(iterable);
+    if (it == NULL)
+        return NULL;
+    return it;
+}
+
+static PyObject *
+g(PyObject *self, PyObject *args)
+{
+    PyObject *a, *b;
+    if (!PyArg_ParseTuple(args, "OO", &a, &b))
+        return NULL;
+    int equal = PyObject_RichCompareBool(a, b, Py_EQ);
+    if (equal < 0)
+        return NULL;
+    return PyBool_FromLong(equal);
+}
+"""
+        found = _return_without_exception_functions(code)
+        self.assertEqual(found & {"f", "g"}, set())
+
+    def test_pending_exception_probe(self):
+        code = """\
+static PyObject *
+positive(PyObject *self, PyObject *args)
+{
+    long n = PyLong_AsLong(args);
+    if (n == -1 && PyErr_Occurred())
+        return NULL;
+    return PyLong_FromLong(n);
+}
+
+static PyObject *
+negated(PyObject *self, PyObject *args)
+{
+    long n = PyLong_AsLong(args);
+    if (!PyErr_Occurred())
+        return NULL;
+    return PyLong_FromLong(n);
+}
+"""
+        found = _return_without_exception_functions(code)
+        self.assertNotIn("positive", found)
+        self.assertIn("negated", found)
+
+    def test_apis_that_fail_without_an_exception_are_not_guards(self):
+        code = """\
+static PyObject *
+iter_next(PyObject *self, PyObject *it)
+{
+    PyObject *item = PyIter_Next(it);
+    if (item == NULL)
+        return NULL;
+    return item;
+}
+
+static PyObject *
+dict_get(PyObject *d, PyObject *k)
+{
+    PyObject *v = PyDict_GetItem(d, k);
+    if (v == NULL)
+        return NULL;
+    return v;
+}
+
+static PyObject *
+item_ref_zero(PyObject *d, PyObject *k)
+{
+    PyObject *v;
+    if (!PyDict_GetItemRef(d, k, &v))
+        return NULL;
+    return v;
+}
+
+static PyObject *
+item_ref_negative(PyObject *d, PyObject *k)
+{
+    PyObject *v;
+    if (PyDict_GetItemRef(d, k, &v) < 0)
+        return NULL;
+    return v;
+}
+"""
+        found = _return_without_exception_functions(code)
+        self.assertIn("iter_next", found)
+        self.assertIn("dict_get", found)
+        self.assertIn("item_ref_zero", found)
+        self.assertNotIn("item_ref_negative", found)
+
+    def test_last_assignment_decides(self):
+        code = """\
+static PyObject *
+f(PyObject *d, PyObject *k)
+{
+    PyObject *item = PyObject_GetItem(d, k);
+    Py_XDECREF(item);
+    item = PyDict_GetItem(d, k);
+    if (item == NULL)
+        return NULL;
+    return item;
+}
+"""
+        self.assertFlagged(code, "f")
+
+    def test_borrowed_getters_and_macros_are_not_guards(self):
+        code = """\
+static PyObject *
+f(PyObject *self, PyObject *args)
+{
+    PyObject *item = PyList_GET_ITEM(args, 0);
+    if (item == NULL)
+        return NULL;
+    return item;
+}
+"""
+        self.assertFlagged(code, "f")
+
+    def test_nested_call_does_not_replace_the_assigned_call(self):
+        code = """\
+static PyObject *
+f(PyObject *seq)
+{
+    PyObject *list = PyList_New(Py_SIZE(seq));
+    if (list == NULL)
+        return NULL;
+    return list;
+}
+
+static PyObject *
+g(PyObject *obj, PyObject *proto)
+{
+    PyObject *t = PyTuple_Pack(2, Py_TYPE(obj), proto);
+    if (!t)
+        return NULL;
+    return t;
+}
+"""
+        found = _return_without_exception_functions(code)
+        self.assertEqual(found & {"f", "g"}, set())
+
+    def test_value_checks_are_not_error_checks(self):
+        code = """\
+static PyObject *
+by_variable(PyObject *arg)
+{
+    long n = PyLong_AsLong(arg);
+    if (n < 0)
+        return NULL;
+    return PyLong_FromLong(n);
+}
+
+static PyObject *
+minus_one(PyObject *arg)
+{
+    if (PyLong_AsLong(arg) == -1)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+other_operand(PyObject *o, long n)
+{
+    if (PyObject_IsTrue(o) && n < 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+size_macro(PyObject *o)
+{
+    if (Py_SIZE(o) < 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+type_check(PyObject *o)
+{
+    if (!PyList_Check(o))
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+success_path(PyObject *o)
+{
+    if (!PyList_Append(o, o))
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        found = _return_without_exception_functions(code)
+        self.assertEqual(
+            found,
+            {
+                "by_variable",
+                "minus_one",
+                "other_operand",
+                "size_macro",
+                "type_check",
+                "success_path",
+            },
+        )
+
+    def test_error_values_that_are_unambiguous(self):
+        code = """\
+static PyObject *
+size(PyObject *o)
+{
+    Py_ssize_t n = PyObject_Size(o);
+    if (n < 0)
+        return NULL;
+    return PyLong_FromSsize_t(n);
+}
+
+static PyObject *
+with_probe(PyObject *o)
+{
+    long n = PyLong_AsLong(o);
+    if (n == -1 && PyErr_Occurred())
+        return NULL;
+    return PyLong_FromLong(n);
+}
+
+static PyObject *
+probe_not_null(PyObject *o)
+{
+    if (PyErr_Occurred() != NULL)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+append_not_zero(PyObject *o, PyObject *list)
+{
+    if (PyList_Append(list, o) != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        found = _return_without_exception_functions(code)
+        self.assertEqual(found, set())
+
+    def test_probe_equal_to_null_is_not_proof(self):
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    if (PyErr_Occurred() == NULL)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        self.assertFlagged(code, "f")
+
+    def test_field_assigned_from_api(self):
+        code = """\
+typedef struct { PyObject *name; } State;
+
+static PyObject *
+f(State *state)
+{
+    state->name = PyUnicode_FromString("x");
+    if (state->name == NULL)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        self.assertNotFlagged(code, "f")
+
+    def test_branch_decides_what_the_condition_proves(self):
+        code = """\
+static PyObject *
+in_then(PyObject *o)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        return NULL;
+    }
+    return item;
+}
+
+static PyObject *
+in_else(PyObject *o)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item != NULL) {
+        return item;
+    }
+    else {
+        return NULL;
+    }
+}
+
+static PyObject *
+in_wrong_else(PyObject *o)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        Py_RETURN_NONE;
+    }
+    else {
+        return NULL;
+    }
+}
+"""
+        found = _return_without_exception_functions(code)
+        self.assertEqual(found, {"in_wrong_else"})
+
+    def test_or_needs_every_part_to_prove(self):
+        code = """\
+static PyObject *
+both(PyObject *o, PyObject *list)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL || PyList_Append(list, x) < 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+one(PyObject *o, long n)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL || n > 3)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        found = _return_without_exception_functions(code)
+        self.assertEqual(found, {"one"})
+
+    def test_unknown_local_helper_is_still_flagged(self):
+        code = """\
+static int
+helper(PyObject *o)
+{
+    return 0;
+}
+
+static PyObject *
+f(PyObject *self, PyObject *args)
+{
+    if (helper(args) < 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        self.assertFlagged(code, "f")
+
+    def test_tp_iternext_static_type(self):
+        code = """\
+static PyObject *
+iter_next(PyObject *self)
+{
+    return NULL;
+}
+
+static PyObject *
+other(PyObject *self)
+{
+    return NULL;
+}
+
+static PyTypeObject IterType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "t.Iter",
+    .tp_iternext = (iternextfunc)iter_next,
+};
+"""
+        found = _return_without_exception_functions(code)
+        self.assertNotIn("iter_next", found)
+        self.assertIn("other", found)
+
+    def test_tp_iternext_type_spec_slot(self):
+        code = """\
+static PyObject *
+iter_next(PyObject *self)
+{
+    return NULL;
+}
+
+static PyObject *
+other(PyObject *self)
+{
+    return NULL;
+}
+
+static PyType_Slot iter_slots[] = {
+    {Py_tp_iternext, iter_next},
+    {0, NULL},
+};
+
+static PyType_Spec iter_spec = {
+    .name = "t.Iter",
+    .flags = Py_TPFLAGS_DEFAULT,
+    .slots = iter_slots,
+};
+"""
+        found = _return_without_exception_functions(code)
+        self.assertNotIn("iter_next", found)
+        self.assertIn("other", found)
+
+
 if __name__ == "__main__":
     unittest.main()

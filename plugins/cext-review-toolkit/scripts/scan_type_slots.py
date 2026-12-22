@@ -688,6 +688,7 @@ def _resolve_slots(
         "richcompare": None,
         "init": None,
         "new": None,
+        "iternext": None,
     }
     slot_type_to_key = {
         "Py_tp_dealloc": "dealloc",
@@ -695,6 +696,7 @@ def _resolve_slots(
         "Py_tp_richcompare": "richcompare",
         "Py_tp_init": "init",
         "Py_tp_new": "new",
+        "Py_tp_iternext": "iternext",
     }
     for sa in slot_arrays:
         if sa["variable_name"] == slots_name:
@@ -802,6 +804,7 @@ def _extract_type_infos(tree, source_bytes: bytes, functions: list[dict]) -> lis
             "richcompare_func": fields.get("tp_richcompare"),
             "init_func": fields.get("tp_init"),
             "new_func": fields.get("tp_new"),
+            "iternext_func": fields.get("tp_iternext"),
             "base_type": fields.get("tp_base"),
             "struct_name": _get_struct_name_from_type(fields, source_text),
             "has_gc": "Py_TPFLAGS_HAVE_GC" in flags_text,
@@ -830,6 +833,7 @@ def _extract_type_infos(tree, source_bytes: bytes, functions: list[dict]) -> lis
                 "richcompare_func": resolved["richcompare"],
                 "init_func": resolved["init"],
                 "new_func": resolved["new"],
+                "iternext_func": resolved["iternext"],
                 "struct_name": _get_struct_name_from_type(fields, source_text),
                 "has_gc": "Py_TPFLAGS_HAVE_GC" in flags_text,
                 "is_heap_type": True,
@@ -838,6 +842,27 @@ def _extract_type_infos(tree, source_bytes: bytes, functions: list[dict]) -> lis
             type_infos.append(info)
 
     return type_infos
+
+
+def find_iternext_functions(
+    tree, source_bytes: bytes, functions: list[dict]
+) -> set[str]:
+    """Return the names of functions installed as ``tp_iternext``.
+
+    Covers static ``PyTypeObject`` initializers and ``Py_tp_iternext`` entries
+    in ``PyType_Slot`` arrays. A ``tp_iternext`` function returns NULL without
+    an exception set to signal that the iterator is exhausted.
+    """
+    names = set()
+    for info in _extract_type_infos(tree, source_bytes, functions):
+        text = info.get("iternext_func")
+        if not text:
+            continue
+        # Drop a cast such as ``(iternextfunc)`` and a leading ``&``.
+        name = re.sub(r"\([^)]*\)", "", text).strip().lstrip("&").strip()
+        if re.fullmatch(r"[A-Za-z_]\w*", name):
+            names.add(name)
+    return names
 
 
 def analyze(target: str, *, max_files: int = 0) -> dict:
