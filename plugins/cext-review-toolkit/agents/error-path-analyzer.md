@@ -53,7 +53,7 @@ For each finding:
 1. Read at least 40 lines of context (20 above, 20 below the flagged line).
 2. Determine if the finding is a true positive, false positive, or uncertain.
 3. For `missing_null_check`: verify that the API can actually fail. Some APIs (e.g., `PyTuple_GET_ITEM` on a known-valid index) cannot return NULL.
-4. For `return_without_exception`: check if an exception is set earlier in the function or in a called helper. The scanner already accepts a return inside a failure check of a `Py*` call that sets an exception (`!PyArg_ParseTuple(...)`, `PyList_Append(...) < 0`, a NULL from `PyObject_GetIter`), a `PyErr_Occurred()` test, and any return in a `tp_iternext` function. It still reports returns after a call to a local helper, because it cannot tell whether the helper sets an exception: read the helper.
+4. For `return_without_exception`: check if an exception is set earlier in the function or in a called helper. The scanner already accepts a return inside a failure check of a `Py*` call that sets an exception (`!PyArg_ParseTuple(...)`, `PyList_Append(...) < 0`, a NULL from `PyObject_GetIter`), a `PyErr_Occurred()` test, and any return in a `tp_iternext` function. It still reports returns after a call to a local helper, because it cannot tell whether the helper sets an exception: read the helper. This includes a helper called from a `tp_iternext` function, where NULL without an exception just ends the iteration.
 
 ### Phase 2: Deep Review of Each Candidate
 

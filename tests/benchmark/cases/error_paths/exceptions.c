@@ -180,6 +180,53 @@ buggy_no_pending_exception(PyObject *self, PyObject *args)
     return PyLong_FromLong(n);
 }
 
+/* A call nested in the arguments does not take over the variable: `list`
+   comes from PyList_New, not from Py_SIZE. */
+static PyObject *
+correct_nested_call_argument(PyObject *self, PyObject *seq)
+{
+    PyObject *list = PyList_New(Py_SIZE(seq));
+    if (list == NULL) {
+        return NULL;
+    }
+    return list;
+}
+
+/* -1 is a valid result of PyLong_AsLong, so `< 0` is a value check and says
+   nothing about a pending exception. */
+static PyObject *
+buggy_value_check(PyObject *self, PyObject *arg)
+{
+    long n = PyLong_AsLong(arg);
+    if (n < 0) {
+        return NULL;  /* expect: return_without_exception */
+    }
+    return PyLong_FromLong(n);
+}
+
+/* The `< 0` is on n, not on the call, so it proves nothing. */
+static PyObject *
+buggy_test_on_other_operand(PyObject *self, PyObject *o, long n)
+{
+    if (PyObject_Size(o) > 5 && n < 0) {
+        return NULL;  /* expect: return_without_exception */
+    }
+    Py_RETURN_NONE;
+}
+
+/* The return is in the else branch, where the call succeeded. */
+static PyObject *
+buggy_else_branch(PyObject *self, PyObject *o)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        Py_RETURN_NONE;
+    }
+    else {
+        return NULL;  /* expect: return_without_exception */
+    }
+}
+
 /* A tp_iternext function installed through a type spec may return NULL
    without an exception to end the iteration. */
 static PyObject *

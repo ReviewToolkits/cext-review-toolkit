@@ -93,7 +93,7 @@ All scripts live in `plugins/cext-review-toolkit/scripts/`. Every analysis scrip
 | `discover_extension.py` | ~420 | Extension project layout detection |
 | `run_external_tools.py` | ~250 | External tool integration (clang-tidy, cppcheck) |
 
-**Dependency graph:** `tree_sitter_utils.py` is at the center. `scan_common.py` imports from it. All other scripts import from both. `run_external_tools.py` imports only from `scan_common`. No circular dependencies.
+**Dependency graph:** `tree_sitter_utils.py` is at the center. `scan_common.py` imports from it. All other scripts import from both. `scan_error_paths.py` also imports `find_iternext_functions` from `scan_type_slots.py`. `run_external_tools.py` imports only from `scan_common`. No circular dependencies.
 
 **Script calling convention:** Every analysis script exposes `analyze(target: str, *, max_files: int = 0) -> dict` and a `main()` that outputs JSON to stdout. Exception: `analyze_history.py` takes `argv` to match code-review-toolkit conventions.
 
