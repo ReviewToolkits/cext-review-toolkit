@@ -135,6 +135,12 @@ _NONZERO_ERROR_APIS = frozenset(
         "PyUnicodeDecodeError_SetEnd",
         "PyUnicodeDecodeError_SetReason",
         "PyUnicodeDecodeError_SetStart",
+        "PyUnicodeEncodeError_SetEnd",
+        "PyUnicodeEncodeError_SetReason",
+        "PyUnicodeEncodeError_SetStart",
+        "PyUnicodeTranslateError_SetEnd",
+        "PyUnicodeTranslateError_SetReason",
+        "PyUnicodeTranslateError_SetStart",
     }
 )
 _NONZERO_ERROR_PATTERN = re.compile(r"PyUnicodeWriter_(?:Write|Format)\w*")
@@ -409,7 +415,8 @@ class _ExceptionProof:
             return False
         if api in _AMBIGUOUS_ERROR_VALUE_APIS:
             return False
-        if _STATUS_VERB_SUFFIX.fullmatch(api):
+        if _nonzero_means_error(api):
+            # Zero is success for these, so a zero result proves nothing.
             return False
         return self._is_py_api(api)
 
@@ -503,39 +510,102 @@ def _nonzero_means_error(api: str) -> bool:
     )
 
 
+_SEQUENCE_NODES = (
+    "compound_statement",
+    "else_clause",
+    "labeled_statement",
+    "case_statement",
+)
+
+
+def _apply_calls(node, source_bytes: bytes, states: frozenset) -> frozenset:
+    """Update the possible exception states for the calls inside ``node``.
+
+    A state is True when the exception may have been cleared. Calls are taken
+    in source order: a clearing call leaves it cleared, a restoring call puts
+    it back.
+    """
+    if not states:
+        return states
+    calls = find_calls_in_scope(
+        node,
+        source_bytes,
+        api_names=_EXCEPTION_CLEARING_APIS | _EXCEPTION_RESTORING_APIS,
+    )
+    for call in sorted(calls, key=lambda c: c["start_byte"]):
+        states = frozenset({call["function_name"] in _EXCEPTION_CLEARING_APIS})
+    return states
+
+
+def _states_after(node, source_bytes: bytes, states: frozenset, target) -> frozenset:
+    """Possible exception states (True = may be cleared) after running ``node``.
+
+    Branches of an if are alternatives, so their results are joined and not
+    run one after the other. A loop body may run any number of times. A branch
+    that ends in a return does not continue, so it adds no state (except ``target``, the
+    return being checked, which may sit inside a loop on the way).
+    """
+    if not states:
+        return states
+    kind = node.type
+    if kind == "if_statement":
+        cond = node.child_by_field_name("condition")
+        if cond is not None:
+            states = _apply_calls(cond, source_bytes, states)
+        taken = node.child_by_field_name("consequence")
+        other = node.child_by_field_name("alternative")
+        result = _states_after(taken, source_bytes, states, target) if taken else states
+        result |= (
+            _states_after(other, source_bytes, states, target) if other else states
+        )
+        return result
+    if kind in _LOOP_NODES:
+        once = _in_order(node, source_bytes, states, target)
+        twice = _in_order(node, source_bytes, once, target)
+        return states | once | twice
+    if kind == "switch_statement":
+        return states | _in_order(node, source_bytes, states, target)
+    if kind in _SEQUENCE_NODES:
+        return _in_order(node, source_bytes, states, target)
+    states = _apply_calls(node, source_bytes, states)
+    if kind == "return_statement" and node.id != target.id:
+        return frozenset()
+    return states
+
+
+def _in_order(node, source_bytes: bytes, states: frozenset, target) -> frozenset:
+    for child in node.named_children:
+        states = _states_after(child, source_bytes, states, target)
+    return states
+
+
 def _clears_exception_between(chain, source_bytes: bytes) -> bool:
-    """Check if code on the way from an outer branch to a return clears the exception.
+    """Check if code on the way from a proving branch to a return may clear it.
 
     ``chain`` runs from the node just inside the proving branch down to the
     return. Only code that runs before the return counts: statements earlier in
     each block on the way, the conditions of the ifs on the way, and the whole
-    body of any loop on the way. Other branches of an if-chain do not. A Fetch
-    followed by a Restore leaves the exception set, so the last such call wins.
+    of any loop on the way. The other branch of an if is an alternative to the
+    one taken, so it does not count. If one path through earlier code clears the
+    exception and another restores it, the clear still counts.
     """
-    cleared = False
+    states = frozenset({False})
     for i, node in enumerate(chain):
         child = chain[i + 1] if i + 1 < len(chain) else None
-        code = []
         if node.type == "compound_statement" and child is not None:
             for sibling in node.named_children:
                 if sibling.id == child.id:
                     break
-                code.append(sibling)
+                states = _states_after(sibling, source_bytes, states, chain[-1])
         elif node.type == "if_statement":
             cond = node.child_by_field_name("condition")
             if cond is not None:
-                code.append(cond)
+                states = _apply_calls(cond, source_bytes, states)
         elif node.type in _LOOP_NODES:
-            code.append(node)
-        for part in code:
-            calls = find_calls_in_scope(
-                part,
-                source_bytes,
-                api_names=_EXCEPTION_CLEARING_APIS | _EXCEPTION_RESTORING_APIS,
-            )
-            for call in sorted(calls, key=lambda c: c["start_byte"]):
-                cleared = call["function_name"] in _EXCEPTION_CLEARING_APIS
-    return cleared
+            states = _states_after(node, source_bytes, states, chain[-1])
+        if not states:
+            return False
+    return True in states
 
 
 def _is_guarded_by_exception_setting_api(

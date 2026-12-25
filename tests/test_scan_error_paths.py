@@ -1120,6 +1120,237 @@ cast_value(void)
         self.assertIn("wrong_element", found)
         self.assertNotIn("cast_value", found)
 
+    def test_zero_result_of_a_status_api_is_success(self):
+        code = """\
+static PyObject *
+cap_eq(PyObject *cap)
+{
+    if (PyCapsule_SetName(cap, "example") == 0) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+doc_eq(PyObject *m)
+{
+    if (PyModule_SetDocString(m, "doc") == 0) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+writer_eq(PyObject *w)
+{
+    if (PyUnicodeWriter_WriteStr(w, w) == 0) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+doc_else(PyObject *m)
+{
+    if (PyModule_SetDocString(m, "doc") != 0) {
+        Py_RETURN_NONE;
+    }
+    else {
+        return NULL;
+    }
+}
+
+static PyObject *
+doc_not(PyObject *m)
+{
+    if (!PyModule_SetDocString(m, "doc")) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+doc_failure(PyObject *m)
+{
+    if (PyModule_SetDocString(m, "doc") != 0) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+doc_failure_else(PyObject *m)
+{
+    if (PyModule_SetDocString(m, "doc") == 0) {
+        Py_RETURN_NONE;
+    }
+    else {
+        return NULL;
+    }
+}
+"""
+        found = self.flagged(code)
+        for name in ("cap_eq", "doc_eq", "writer_eq", "doc_else", "doc_not"):
+            self.assertIn(name, found)
+        self.assertNotIn("doc_failure", found)
+        self.assertNotIn("doc_failure_else", found)
+
+    def test_unicode_error_setters_are_status_apis(self):
+        code = """\
+static PyObject *
+f(PyObject *exc)
+{
+    if (PyUnicodeEncodeError_SetStart(exc, 0) != 0)
+        return NULL;
+    if (PyUnicodeTranslateError_SetReason(exc, "r") != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        self.assertNotIn("f", self.flagged(code))
+
+    def test_clear_in_one_branch_and_restore_in_the_other(self):
+        code = """\
+static PyObject *
+clear_or_restore(PyObject *o, int condition, int ready)
+{
+    PyObject *type, *value, *tb;
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        PyErr_Fetch(&type, &value, &tb);
+        if (condition) {
+            PyErr_Clear();
+        }
+        else {
+            PyErr_Restore(type, value, tb);
+        }
+        if (ready) {
+            return NULL;
+        }
+    }
+    return item;
+}
+
+static PyObject *
+restore_or_clear(PyObject *o, int condition, int ready)
+{
+    PyObject *type, *value, *tb;
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        PyErr_Fetch(&type, &value, &tb);
+        if (condition) {
+            PyErr_Restore(type, value, tb);
+        }
+        else {
+            PyErr_Clear();
+        }
+        if (ready) {
+            return NULL;
+        }
+    }
+    return item;
+}
+
+static PyObject *
+restore_in_both(PyObject *o, int condition, int ready)
+{
+    PyObject *type, *value, *tb;
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        PyErr_Fetch(&type, &value, &tb);
+        if (condition) {
+            PyErr_Restore(type, value, tb);
+        }
+        else {
+            PyErr_Restore(type, value, tb);
+        }
+        if (ready) {
+            return NULL;
+        }
+    }
+    return item;
+}
+"""
+        found = self.flagged(code)
+        self.assertIn("clear_or_restore", found)
+        self.assertIn("restore_or_clear", found)
+        self.assertNotIn("restore_in_both", found)
+
+    def test_clear_in_a_branch_that_returns_does_not_reach_later_code(self):
+        code = """\
+static PyObject *
+f(PyObject *o, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        if (PyErr_ExceptionMatches(PyExc_KeyError)) {
+            PyErr_Clear();
+            return o;
+        }
+        if (ready) {
+            return NULL;
+        }
+    }
+    return item;
+}
+
+static PyObject *
+in_loop(PyObject *o)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        if (o != Py_None) {
+            while (o) {
+                PyErr_Clear();
+                return NULL;
+            }
+        }
+    }
+    return item;
+}
+"""
+        found = self.flagged(code)
+        self.assertNotIn("f", found)
+        self.assertIn("in_loop", found)
+
+    def test_sre_compile_template_shape(self):
+        # Modules/_sre/sre.c compile_template: the else returns inside an
+        # outer `result == NULL && PyErr_ExceptionMatches(...)` check, and the
+        # other branches clear the exception instead.
+        code = """\
+static PyObject *
+compile_template(PyObject *func, PyObject *pattern, PyObject *template)
+{
+    PyObject *args[] = {pattern, template};
+    PyObject *result = PyObject_Vectorcall(func, args, 2, NULL);
+
+    if (result == NULL && PyErr_ExceptionMatches(PyExc_TypeError)) {
+        if (PyUnicode_Check(template) && !PyUnicode_CheckExact(template)) {
+            PyErr_Clear();
+            template = _PyUnicode_Copy(template);
+        }
+        else if (PyObject_CheckBuffer(template) && !PyBytes_CheckExact(template)) {
+            PyErr_Clear();
+            template = PyBytes_FromObject(template);
+        }
+        else {
+            return NULL;
+        }
+        if (template == NULL) {
+            return NULL;
+        }
+        args[1] = template;
+        result = PyObject_Vectorcall(func, args, 2, NULL);
+        Py_DECREF(template);
+    }
+    return result;
+}
+"""
+        found = self.flagged(code)
+        # The else return is fine; `return NULL` after `template == NULL` is
+        # also a returned failure of _PyUnicode_Copy / PyBytes_FromObject.
+        self.assertNotIn("compile_template", found)
+
     def test_outer_else_branch_does_not_prove(self):
         code = """\
 static PyObject *
