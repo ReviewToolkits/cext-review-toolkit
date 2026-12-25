@@ -817,6 +817,56 @@ one(PyObject *o, long n)
         found = _return_without_exception_functions(code)
         self.assertEqual(found, {"one"})
 
+    def test_branch_hint_macros_around_the_test(self):
+        code = """\
+#define UNLIKELY(x) __builtin_expect(!!(x), 0)
+
+static PyObject *
+null_macro(PyObject *o)
+{
+    PyObject *t = PyTuple_Pack(1, o);
+    if (UNLIKELY(t == NULL))
+        return NULL;
+    return t;
+}
+
+static PyObject *
+null_builtin(PyObject *o)
+{
+    PyObject *t = PyTuple_Pack(1, o);
+    if (__builtin_expect(t == NULL, 0))
+        return NULL;
+    return t;
+}
+
+static PyObject *
+call_macro(PyObject *l)
+{
+    if (UNLIKELY(PyList_Append(l, Py_None) < 0))
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+parse_macro(PyObject *args)
+{
+    int x;
+    if (NPY_UNLIKELY(!PyArg_ParseTuple(args, "i", &x)))
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+hint_on_unknown(PyObject *o, long n)
+{
+    if (UNLIKELY(n > 3))
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        found = _return_without_exception_functions(code)
+        self.assertEqual(found, {"hint_on_unknown"})
+
     def test_unknown_local_helper_is_still_flagged(self):
         code = """\
 static int
