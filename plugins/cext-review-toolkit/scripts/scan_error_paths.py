@@ -247,6 +247,10 @@ def _last_assigned_calls(all_calls, source_bytes: bytes, ret_byte: int):
     return last
 
 
+_BUILTIN_EXPECT_NAME = re.compile(r"__builtin_expect")
+_BRANCH_HINT_NAME = re.compile(r"(?:\w+_)?(?:un)?likely", re.IGNORECASE)
+
+
 class _ExceptionProof:
     """Decide whether an if-condition implies a pending exception.
 
@@ -265,9 +269,34 @@ class _ExceptionProof:
         return get_node_text(node, self.source).replace(" ", "")
 
     def _strip(self, node):
-        while node.type == "parenthesized_expression" and node.named_child_count == 1:
-            node = node.named_children[0]
-        return node
+        """Look through parentheses and branch-hint macros around a test."""
+        while True:
+            if node.type == "parenthesized_expression" and node.named_child_count == 1:
+                node = node.named_children[0]
+                continue
+            inner = self._hint_argument(node)
+            if inner is None:
+                return node
+            node = inner
+
+    def _hint_argument(self, node):
+        """The tested expression of `UNLIKELY(x)` / `__builtin_expect(x, 0)`."""
+        if node.type != "call_expression":
+            return None
+        func = node.child_by_field_name("function")
+        args = node.child_by_field_name("arguments")
+        if func is None or args is None or func.type != "identifier":
+            return None
+        name = get_node_text(func, self.source)
+        if _BUILTIN_EXPECT_NAME.fullmatch(name):
+            wanted = 2
+        elif _BRANCH_HINT_NAME.fullmatch(name):
+            wanted = 1
+        else:
+            return None
+        if args.named_child_count != wanted:
+            return None
+        return args.named_children[0]
 
     def _operand_api(self, node) -> str | None:
         """API behind an operand: a call, or a variable assigned from one."""
