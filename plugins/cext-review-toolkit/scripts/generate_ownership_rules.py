@@ -16,6 +16,7 @@ Usage:
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -27,6 +28,10 @@ _SOURCE_DIR = _DATA_DIR / "sources" / "refcounts"
 _OVERRIDES_PATH = _DATA_DIR / "ownership_overrides.json"
 _API_TABLES_PATH = _DATA_DIR / "api_tables.json"
 SCHEMA_VERSION = 1
+
+# PyObject* and the typed pointers CPython uses for object subtypes
+# (PyTypeObject*, PyCodeObject*, PyFrameObject*, PyVarObject*, ...).
+_OBJECT_POINTER = re.compile(r"Py\w*Object\*")
 
 # refcount field of a PyObject* parameter -> what the function does with it.
 _PARAM_EFFECT = {"0": "borrows", "+1": "increfs", "-1": "decrefs"}
@@ -109,11 +114,16 @@ def parse_refcounts(text: str, corrections: dict[int, tuple[str, str]] | None = 
     return apis
 
 
+def _is_object_pointer(type_: str) -> bool:
+    """True for ``PyObject*`` and typed object pointers, spaces ignored."""
+    return bool(_OBJECT_POINTER.fullmatch(type_.replace(" ", "")))
+
+
 def _derive(record: dict) -> dict:
     """Add ownership and failure fields that follow from the raw data."""
     ret = dict(record["return"])
     type_, refcount = ret["type"], ret["refcount"]
-    if type_ == "PyObject*":
+    if _is_object_pointer(type_):
         ownership = {"+1": "new", "0": "borrowed", "null": "always_null"}.get(
             refcount, "unknown"
         )
@@ -131,7 +141,7 @@ def _derive(record: dict) -> dict:
     params = []
     for p in record["params"]:
         p = dict(p)
-        if p["type"].startswith("PyObject") and p["type"].count("*") == 1:
+        if _is_object_pointer(p["type"]):
             p["effect"] = _PARAM_EFFECT.get(p["refcount"], "unknown")
         else:
             p["effect"] = "not_object"
@@ -155,12 +165,14 @@ def _apply_overrides(per_version: dict, overrides: dict) -> None:
             if "failure" in rule:
                 record["failure"].update(rule["failure"])
             if "transfer" in rule:
-                params = [p for p in record["params"] if p["name"] == rule["param"]]
-                if len(params) != 1:
-                    raise GenerationError(
-                        f"override for {api}: no parameter {rule['param']!r} in {version}"
-                    )
-                params[0]["transfer"] = rule["transfer"]
+                wanted = rule["param"]
+                for name in [wanted] if isinstance(wanted, str) else wanted:
+                    params = [p for p in record["params"] if p["name"] == name]
+                    if len(params) != 1:
+                        raise GenerationError(
+                            f"override for {api}: no parameter {name!r} in {version}"
+                        )
+                    params[0]["transfer"] = rule["transfer"]
         if not hit:
             raise GenerationError(f"override for {api}: not in any vendored file")
 

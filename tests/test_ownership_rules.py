@@ -134,6 +134,64 @@ class TestGeneratedFile(unittest.TestCase):
         )
         self.assertEqual(value["refcount"], "+1")
 
+    def test_steals_that_refcounts_dat_gets_wrong(self):
+        stolen = rules_mod.flat_list(self.rules, "steal_ref_apis")
+        for name in (
+            "PyErr_SetRaisedException",
+            "PyErr_Restore",
+            "PyException_SetCause",
+            "PyException_SetContext",
+            "PyStructSequence_SetItem",
+            "PyStructSequence_SET_ITEM",
+            "PyBytes_ConcatAndDel",
+            "PyUnicode_AppendAndDel",
+            "PyCell_SET",
+        ):
+            self.assertIn(name, stolen)
+            self.assertTrue({"3.14", "3.15", "main"} <= set(stolen[name]), name)
+
+    def test_override_can_name_several_parameters(self):
+        restore = self._variant("PyErr_Restore", "3.14")
+        self.assertEqual(
+            {p["name"]: p.get("transfer") for p in restore["params"]},
+            {"type": "steals", "value": "steals", "traceback": "steals"},
+        )
+        # refcounts.dat only says "decrefs" for them; that is kept as it is.
+        self.assertEqual({p["effect"] for p in restore["params"]}, {"decrefs"})
+
+    def test_every_override_cites_a_source(self):
+        overrides = json.loads(
+            (_DATA_DIR / "ownership_overrides.json").read_text(encoding="utf-8")
+        )
+        for rule in overrides["rules"]:
+            self.assertTrue(rule["source"].startswith("https://"), rule["api"])
+            self.assertTrue(rule["note"], rule["api"])
+
+    def test_typed_object_pointers_are_objects(self):
+        code = self._variant("PyCode_New", "3.14")
+        self.assertEqual(code["return"]["type"], "PyCodeObject*")
+        self.assertEqual(code["return"]["ownership"], "new")
+        self.assertIn("PyCode_New", rules_mod.flat_list(self.rules, "new_ref_apis"))
+        new_var = self._variant("_PyObject_NewVar", "3.14")
+        self.assertEqual(new_var["return"]["ownership"], "new")
+        effects = {
+            p["type"]: p["effect"]
+            for name in ("PyType_GetModule", "PyFrame_GetCode", "PyObject_InitVar")
+            for p in self._variant(name, "3.14")["params"]
+        }
+        for type_ in ("PyTypeObject*", "PyFrameObject*", "PyVarObject*"):
+            self.assertNotEqual(effects[type_], "not_object", type_)
+
+    def test_type_spelling_with_a_space_is_still_an_object(self):
+        exc = self._variant("PyErr_SetRaisedException", "3.14")
+        self.assertEqual(exc["params"][0]["type"], "PyObject *")
+        self.assertEqual(exc["params"][0]["effect"], "borrows")
+
+    def test_non_object_pointers_stay_non_objects(self):
+        pair = self._variant("PyBytes_Concat", "3.14")["params"][0]
+        self.assertEqual(pair["type"], "PyObject**")
+        self.assertEqual(pair["effect"], "not_object")
+
     def test_failure_without_exception(self):
         silent = rules_mod.flat_list(self.rules, "fails_without_exception_apis")
         self.assertEqual(
@@ -197,6 +255,12 @@ class TestFlatLists(unittest.TestCase):
         self.assertNotIn("PyWeakref_GetObject", in_315)
         self.assertEqual(in_315["PyList_GetItem"], ["3.15"])
 
+    def test_unknown_version(self):
+        with self.assertRaisesRegex(ValueError, "3.12"):
+            rules_mod.flat_list(self.rules, "new_ref_apis", ["3.12"])
+        with self.assertRaises(ValueError):
+            rules_mod.flat_list(self.rules, "new_ref_apis", ["3.14", "3.9"])
+
     def test_unknown_kind(self):
         with self.assertRaises(ValueError):
             rules_mod.flat_list(self.rules, "nonsense")
@@ -215,6 +279,16 @@ class TestCompareWithHandWrittenTables(unittest.TestCase):
         self.assertIn("PyErr_Format", self.report["new_ref_apis"]["wrong"])
         self.assertIn("PyList_SET_ITEM", self.report["borrowed_ref_apis"]["wrong"])
         self.assertIn("PyTuple_SET_ITEM", self.report["borrowed_ref_apis"]["wrong"])
+
+    def test_stolen_references_agree_with_the_hand_written_list(self):
+        self.assertEqual(self.report["steal_ref_apis"]["wrong"], {})
+        self.assertEqual(
+            self.report["steal_ref_apis"]["missing_from_hand_list"][:1],
+            ["PyBytes_ConcatAndDel"],
+        )
+
+    def test_typed_pointer_returns_are_no_longer_reported_as_wrong(self):
+        self.assertNotIn("PyCode_New", self.report["new_ref_apis"]["wrong"])
 
     def test_missing_entries_are_reported(self):
         self.assertIn(

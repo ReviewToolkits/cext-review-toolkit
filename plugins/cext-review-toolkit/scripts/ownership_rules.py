@@ -58,10 +58,15 @@ def flat_list(
     Returns ``{api name: [versions where it has that kind]}``, sorted by name.
     ``wanted_versions=None`` means every version, i.e. the union across
     versions, and the values say which versions each name comes from.
+    Raises ValueError for a version the rules do not cover.
     """
     if kind not in FLAT_LIST_KINDS:
         raise ValueError(f"unknown kind {kind!r}")
-    wanted = set(wanted_versions) if wanted_versions else set(versions(rules))
+    known = versions(rules)
+    unknown = [v for v in wanted_versions or [] if v not in known]
+    if unknown:
+        raise ValueError(f"unknown version(s) {unknown}; the rules cover {known}")
+    wanted = set(wanted_versions) if wanted_versions else set(known)
     result: dict[str, list[str]] = {}
     for name in sorted(rules["apis"]):
         found: list[str] = []

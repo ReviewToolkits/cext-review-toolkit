@@ -7,7 +7,10 @@
   ],
   "name_corrections": [
     {
-      "versions": ["3.15", "main"],
+      "versions": [
+        "3.15",
+        "main"
+      ],
       "line": 1476,
       "found": "PyModule_ExecDef",
       "name": "PyModule_Exec",
@@ -15,7 +18,10 @@
       "note": "The line follows the PyModule_Exec return line and describes its module parameter."
     },
     {
-      "versions": ["3.15", "main"],
+      "versions": [
+        "3.15",
+        "main"
+      ],
       "line": 1518,
       "found": "PyModule_GetToken",
       "name": "PyModule_GetStateSize",
@@ -26,37 +32,49 @@
   "rules": [
     {
       "api": "PyIter_Next",
-      "failure": {"without_exception": true},
+      "failure": {
+        "without_exception": true
+      },
       "source": "https://docs.python.org/3/c-api/iter.html",
       "note": "Returns NULL without an exception when the iterator is exhausted."
     },
     {
       "api": "PyDict_GetItem",
-      "failure": {"without_exception": true},
+      "failure": {
+        "without_exception": true
+      },
       "source": "https://docs.python.org/3/c-api/dict.html",
       "note": "Returns NULL for a missing key without setting an exception."
     },
     {
       "api": "PyDict_GetItemString",
-      "failure": {"without_exception": true},
+      "failure": {
+        "without_exception": true
+      },
       "source": "https://docs.python.org/3/c-api/dict.html",
       "note": "Returns NULL for a missing key without setting an exception."
     },
     {
       "api": "PyDict_GetItemWithError",
-      "failure": {"without_exception": true},
+      "failure": {
+        "without_exception": true
+      },
       "source": "https://docs.python.org/3/c-api/dict.html",
       "note": "Returns NULL without an exception when the key is absent; NULL with an exception on error."
     },
     {
       "api": "PySys_GetObject",
-      "failure": {"without_exception": true},
+      "failure": {
+        "without_exception": true
+      },
       "source": "https://docs.python.org/3/c-api/sys.html",
       "note": "Returns NULL without an exception when the name is not found."
     },
     {
       "api": "PyImport_GetModule",
-      "failure": {"without_exception": true},
+      "failure": {
+        "without_exception": true
+      },
       "source": "https://docs.python.org/3/c-api/import.html",
       "note": "Returns NULL without an exception when the module is not imported yet."
     },
@@ -65,7 +83,7 @@
       "param": "item",
       "transfer": "steals",
       "source": "https://docs.python.org/3/c-api/list.html",
-      "note": "Steals a reference to item, even on error."
+      "note": "Steals a reference to item, even on error (Objects/listobject.c at v3.14.11 does Py_XDECREF(newitem) on both failure paths)."
     },
     {
       "api": "PyList_SET_ITEM",
@@ -78,8 +96,8 @@
       "api": "PyTuple_SetItem",
       "param": "o",
       "transfer": "steals",
-      "source": "https://docs.python.org/3/c-api/tuple.html",
-      "note": "Steals a reference to o. The docs do not say whether that holds on failure."
+      "source": "https://github.com/python/cpython/blob/v3.14.11/Objects/tupleobject.c",
+      "note": "Steals a reference to o, even on error: both failure paths call Py_XDECREF(newitem) before returning -1. The docs do not say so."
     },
     {
       "api": "PyTuple_SET_ITEM",
@@ -94,6 +112,73 @@
       "transfer": "steals_on_success",
       "source": "https://docs.python.org/3/c-api/module.html",
       "note": "Releases the reference only on success; on failure the caller must Py_XDECREF(value). refcounts.dat lists this argument as +1."
+    },
+    {
+      "api": "PyErr_SetRaisedException",
+      "param": "exc",
+      "transfer": "steals",
+      "source": "https://github.com/python/cpython/blob/v3.14.11/Python/errors.c",
+      "note": "Stores exc as the current exception and releases the old one. refcounts.dat lists exc as 0."
+    },
+    {
+      "api": "PyErr_Restore",
+      "param": [
+        "type",
+        "value",
+        "traceback"
+      ],
+      "transfer": "steals",
+      "source": "https://github.com/python/cpython/blob/v3.14.11/Python/errors.c",
+      "note": "_PyErr_Restore consumes type, value and traceback on every path (Py_DECREF or Py_XDECREF); value and traceback may be NULL. refcounts.dat only marks them -1 (decrefs)."
+    },
+    {
+      "api": "PyException_SetCause",
+      "param": "cause",
+      "transfer": "steals",
+      "source": "https://github.com/python/cpython/blob/v3.14.11/Objects/exceptions.c",
+      "note": "Py_XSETREF stores cause without a new reference. refcounts.dat lists cause as +1."
+    },
+    {
+      "api": "PyException_SetContext",
+      "param": "ctx",
+      "transfer": "steals",
+      "source": "https://github.com/python/cpython/blob/v3.14.11/Objects/exceptions.c",
+      "note": "Py_XSETREF stores ctx without a new reference. refcounts.dat lists ctx as +1."
+    },
+    {
+      "api": "PyStructSequence_SetItem",
+      "param": "o",
+      "transfer": "steals",
+      "source": "https://github.com/python/cpython/blob/v3.14.11/Objects/structseq.c",
+      "note": "Stores the value in the tuple slot without a new reference. refcounts.dat lists o as 0."
+    },
+    {
+      "api": "PyStructSequence_SET_ITEM",
+      "param": "o",
+      "transfer": "steals",
+      "source": "https://github.com/python/cpython/blob/v3.14.11/Include/cpython/structseq.h",
+      "note": "Macro for PyStructSequence_SetItem; same behaviour."
+    },
+    {
+      "api": "PyBytes_ConcatAndDel",
+      "param": "newpart",
+      "transfer": "steals",
+      "source": "https://github.com/python/cpython/blob/v3.14.11/Objects/bytesobject.c",
+      "note": "Calls PyBytes_Concat, then Py_XDECREF(newpart). refcounts.dat marks it -1 (decrefs)."
+    },
+    {
+      "api": "PyUnicode_AppendAndDel",
+      "param": "right",
+      "transfer": "steals",
+      "source": "https://github.com/python/cpython/blob/v3.14.11/Objects/unicodeobject.c",
+      "note": "Calls PyUnicode_Append, then Py_XDECREF(right). refcounts.dat marks it -1 (decrefs)."
+    },
+    {
+      "api": "PyCell_SET",
+      "param": "value",
+      "transfer": "steals",
+      "source": "https://github.com/python/cpython/blob/v3.14.11/Include/cpython/cellobject.h",
+      "note": "Stores value in the cell without touching reference counts, so the cell takes over the caller's reference (the docs say no counts are adjusted)."
     }
   ]
 }
