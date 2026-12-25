@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tree_sitter_utils import (
     find_calls_in_scope,
     find_return_statements,
+    get_declarator_name,
     get_node_text,
     walk_descendants,
 )
@@ -116,6 +117,43 @@ _STATUS_VERB_SUFFIX = re.compile(
     r"|SetItem(?:String)?|SetAttr(?:String)?|DelItem(?:String)?|DelAttr(?:String)?"
     r"|SetSlice|DelSlice)"
 )
+
+# More int-returning APIs for which `f(...) != 0` means failure: they return 0
+# on success, and nonzero with an exception set on failure. The list is
+# explicit on purpose, because a name does not say what a function returns
+# (PySignal_SetWakeupFd returns the previous file descriptor, and a local
+# Set* helper may return a pointer). Unknown names are not accepted.
+_NONZERO_ERROR_APIS = frozenset(
+    {
+        "PyCapsule_SetContext",
+        "PyCapsule_SetDestructor",
+        "PyCapsule_SetName",
+        "PyCapsule_SetPointer",
+        "PyDict_MergeFromSeq2",
+        "PyModule_SetDocString",
+        "PySys_SetObject",
+        "PyUnicodeDecodeError_SetEnd",
+        "PyUnicodeDecodeError_SetReason",
+        "PyUnicodeDecodeError_SetStart",
+    }
+)
+_NONZERO_ERROR_PATTERN = re.compile(r"PyUnicodeWriter_(?:Write|Format)\w*")
+
+# Calls that drop the pending exception, so an earlier proof no longer holds.
+_EXCEPTION_CLEARING_APIS = {
+    "PyErr_Clear",
+    "PyErr_Fetch",
+    "PyErr_GetRaisedException",
+    "PyErr_Print",
+    "PyErr_PrintEx",
+    "PyErr_WriteUnraisable",
+}
+
+# Calls that put a held exception back, undoing an earlier Fetch or
+# GetRaisedException (the usual cleanup pattern).
+_EXCEPTION_RESTORING_APIS = {"PyErr_Restore", "PyErr_SetRaisedException"}
+
+_LOOP_NODES = ("for_statement", "while_statement", "do_statement")
 
 _COMPARISON_OPS = {"==", "!=", "<", ">", "<=", ">="}
 _FLIPPED_OPS = {"<": ">", ">": "<", "<=": ">=", ">=": "<=", "==": "==", "!=": "!="}
@@ -228,6 +266,43 @@ def _inside_call_arguments(node) -> bool:
     return False
 
 
+def _initializer_target(call_node, source_bytes: bytes) -> str | None:
+    """Name of the member or element a call initializes, e.g. `state.set`.
+
+    Covers `T v = { .set = f() }` and `PyObject *args[] = { NULL, f() }`, so a
+    later `v.set == NULL` or `args[1] == NULL` is tied to `f`. Returns None for
+    a call that is not directly an initializer value.
+    """
+    node = call_node
+    parent = node.parent
+    while parent is not None and parent.type == "cast_expression":
+        node, parent = parent, parent.parent
+    if parent is None:
+        return None
+    if parent.type == "initializer_pair":
+        designators = "".join(
+            get_node_text(c, source_bytes)
+            for c in parent.children
+            if c.type in ("field_designator", "subscript_designator")
+        )
+        suffix = designators
+        listing = parent.parent
+    elif parent.type == "initializer_list":
+        elements = [c for c in parent.named_children if c.type != "comment"]
+        if any(c.type == "initializer_pair" for c in elements):
+            return None
+        suffix = f"[{[c.id for c in elements].index(node.id)}]"
+        listing = parent
+    else:
+        return None
+    declarator = listing.parent if listing is not None else None
+    if declarator is None or declarator.type != "init_declarator":
+        return None
+    decl = declarator.child_by_field_name("declarator")
+    name = get_declarator_name(decl, source_bytes) if decl is not None else None
+    return f"{name}{suffix}" if name else None
+
+
 def _last_assigned_calls(all_calls, source_bytes: bytes, ret_byte: int):
     """Map each variable to the API of the last outermost call assigned to it.
 
@@ -241,7 +316,9 @@ def _last_assigned_calls(all_calls, source_bytes: bytes, ret_byte: int):
             break
         if _inside_call_arguments(call["node"]):
             continue
-        var = find_assigned_variable(call["node"], source_bytes)
+        var = _initializer_target(call["node"], source_bytes)
+        if var is None:
+            var = find_assigned_variable(call["node"], source_bytes)
         if var:
             last[var.replace(" ", "")] = call["function_name"]
     return last
@@ -401,7 +478,7 @@ class _ExceptionProof:
             if not equal:
                 # `PyList_Append(...) != 0`: a mutator that returns 0 on
                 # success has failed.
-                return right_text == "0" and bool(_STATUS_VERB_SUFFIX.fullmatch(api))
+                return right_text == "0" and _nonzero_means_error(api)
             if right_text in ("NULL", "0"):
                 return self._null_means_exception(api)
             return self._negative_means_exception(api)
@@ -417,6 +494,50 @@ class _ExceptionProof:
         return holds and self._negative_means_exception(api)
 
 
+def _nonzero_means_error(api: str) -> bool:
+    """Check if `api(...) != 0` is a failure test for this API."""
+    return (
+        bool(_STATUS_VERB_SUFFIX.fullmatch(api))
+        or api in _NONZERO_ERROR_APIS
+        or bool(_NONZERO_ERROR_PATTERN.fullmatch(api))
+    )
+
+
+def _clears_exception_between(chain, source_bytes: bytes) -> bool:
+    """Check if code on the way from an outer branch to a return clears the exception.
+
+    ``chain`` runs from the node just inside the proving branch down to the
+    return. Only code that runs before the return counts: statements earlier in
+    each block on the way, the conditions of the ifs on the way, and the whole
+    body of any loop on the way. Other branches of an if-chain do not. A Fetch
+    followed by a Restore leaves the exception set, so the last such call wins.
+    """
+    cleared = False
+    for i, node in enumerate(chain):
+        child = chain[i + 1] if i + 1 < len(chain) else None
+        code = []
+        if node.type == "compound_statement" and child is not None:
+            for sibling in node.named_children:
+                if sibling.id == child.id:
+                    break
+                code.append(sibling)
+        elif node.type == "if_statement":
+            cond = node.child_by_field_name("condition")
+            if cond is not None:
+                code.append(cond)
+        elif node.type in _LOOP_NODES:
+            code.append(node)
+        for part in code:
+            calls = find_calls_in_scope(
+                part,
+                source_bytes,
+                api_names=_EXCEPTION_CLEARING_APIS | _EXCEPTION_RESTORING_APIS,
+            )
+            for call in sorted(calls, key=lambda c: c["start_byte"]):
+                cleared = call["function_name"] in _EXCEPTION_CLEARING_APIS
+    return cleared
+
+
 def _is_guarded_by_exception_setting_api(
     ret_node,
     body,
@@ -428,27 +549,34 @@ def _is_guarded_by_exception_setting_api(
 ) -> bool:
     """Check if a return is inside an error check that implies an exception.
 
-    Looks at the nearest enclosing if-statement. Its condition, read for the
-    branch the return is in, must test the failure of an API that sets an
-    exception, either as a call in the condition or through a variable
-    assigned from such a call.
+    Looks at the enclosing if-statements, innermost first. The condition of one,
+    read for the branch the return is in, must test the failure of an API that
+    sets an exception, either as a call in the condition or through a variable
+    assigned from such a call. For an if further out, the exception must also
+    not be cleared (PyErr_Clear and the like) on the way to the return.
     """
+    proof = _ExceptionProof(
+        new_ref_apis,
+        no_proof,
+        _last_assigned_calls(all_calls, source_bytes, ret_byte),
+        source_bytes,
+    )
+    chain = [ret_node]
     node = ret_node
     parent = ret_node.parent
+    nearest = True
     while parent and parent != body:
         if parent.type == "if_statement":
             cond = parent.child_by_field_name("condition")
-            if cond is None:
-                return False
             alternative = parent.child_by_field_name("alternative")
             in_else = alternative is not None and node.id == alternative.id
-            proof = _ExceptionProof(
-                new_ref_apis,
-                no_proof,
-                _last_assigned_calls(all_calls, source_bytes, ret_byte),
-                source_bytes,
-            )
-            return proof.implies(cond, not in_else)
+            if cond is not None and proof.implies(cond, not in_else):
+                if nearest or not _clears_exception_between(
+                    list(reversed(chain)), source_bytes
+                ):
+                    return True
+            nearest = False
+        chain.append(parent)
         node = parent
         parent = parent.parent
     return False

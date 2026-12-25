@@ -245,3 +245,39 @@ static PyType_Spec spec = {
     .flags = Py_TPFLAGS_DEFAULT,
     .slots = spec_slots,
 };
+
+#define UNLIKELY(x) __builtin_expect(!!(x), 0)
+
+/* A hinted test, a test on an outer if and a `!= 0` test all show that an
+   exception is set. */
+static PyObject *
+correct_hinted_test(PyObject *self, PyObject *list)
+{
+    if (UNLIKELY(PyList_Append(list, Py_None) < 0)) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+correct_outer_if(PyObject *self, PyObject *o)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        for (int i = 0; i < 3; i++) {
+            if (i == 2) {
+                return NULL;
+            }
+        }
+    }
+    return item;
+}
+
+static PyObject *
+correct_not_equal_zero(PyObject *self, PyObject *dict)
+{
+    if (PyDict_SetItem(dict, dict, dict) != 0) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}

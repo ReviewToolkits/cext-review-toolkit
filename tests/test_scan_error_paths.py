@@ -939,5 +939,384 @@ static PyType_Spec iter_spec = {
         self.assertIn("other", found)
 
 
+class TestReturnWithoutExceptionOuterGuards(unittest.TestCase):
+    """Outer ifs, `!= 0` tests and initializer targets (#79)."""
+
+    def flagged(self, code):
+        return _return_without_exception_functions(code)
+
+    def test_outer_if_proves_exception(self):
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        for (int i = 0; i < 3; i++) {
+            if (i == 2) {
+                return NULL;
+            }
+        }
+    }
+    return x;
+}
+"""
+        self.assertNotIn("f", self.flagged(code))
+
+    def test_outer_if_after_clear_is_reported(self):
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        PyErr_Clear();
+        if (o == Py_None) {
+            return NULL;
+        }
+    }
+    return x;
+}
+
+static PyObject *
+g(PyObject *o)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        while (o) {
+            PyErr_Clear();
+            if (o == Py_None) {
+                return NULL;
+            }
+        }
+    }
+    return x;
+}
+"""
+        found = self.flagged(code)
+        self.assertIn("f", found)
+        self.assertIn("g", found)
+
+    def test_outer_if_after_fetch_and_restore_is_accepted(self):
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *t, *v, *tb;
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        PyErr_Fetch(&t, &v, &tb);
+        Py_XDECREF(o);
+        PyErr_Restore(t, v, tb);
+        if (o == Py_None) {
+            return NULL;
+        }
+    }
+    return x;
+}
+
+static PyObject *
+g(PyObject *o)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        PyObject *e = PyErr_GetRaisedException();
+        Py_XDECREF(o);
+        PyErr_SetRaisedException(e);
+        if (o == Py_None) {
+            return NULL;
+        }
+    }
+    return x;
+}
+
+static PyObject *
+h(PyObject *o)
+{
+    PyObject *t, *v, *tb;
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        PyErr_Restore(t, v, tb);
+        PyErr_Fetch(&t, &v, &tb);
+        if (o == Py_None) {
+            return NULL;
+        }
+    }
+    return x;
+}
+"""
+        found = self.flagged(code)
+        self.assertNotIn("f", found)
+        self.assertNotIn("g", found)
+        self.assertIn("h", found)
+
+    def test_clear_in_the_nearest_branch_is_a_deliberate_swallow(self):
+        # `PyErr_Clear(); return NULL/0` right inside the error check is how
+        # code reports "no result" without an exception (for example
+        # CPython's syslog_get_argv, _abc._in_weak_set, multidict's
+        # get_mod_state_by_def_checked). The nearest guard is trusted, as it
+        # was before #79; only enclosing ifs are checked for a clear.
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    return item;
+}
+"""
+        self.assertNotIn("f", self.flagged(code))
+
+    def test_initializer_then_reassigned(self):
+        code = """\
+static PyObject *
+unknown_later(void)
+{
+    PyObject *a[] = { NULL, PyLong_FromLong(1) };
+    a[1] = helper();
+    if (a[1] == NULL) {
+        return NULL;
+    }
+    return a[1];
+}
+
+static PyObject *
+known_later(void)
+{
+    PyObject *a[] = { NULL, helper() };
+    a[1] = PyLong_FromLong(1);
+    if (a[1] == NULL) {
+        return NULL;
+    }
+    return a[1];
+}
+
+static PyObject *
+wrong_element(void)
+{
+    PyObject *a[] = { NULL, PyLong_FromLong(1) };
+    if (a[0] == NULL) {
+        return NULL;
+    }
+    return a[0];
+}
+
+static PyObject *
+cast_value(void)
+{
+    struct S { PyObject *set; } s = { .set = (PyObject *)PyFrozenSet_New(NULL) };
+    if (s.set == NULL) {
+        return NULL;
+    }
+    return s.set;
+}
+"""
+        found = self.flagged(code)
+        self.assertIn("unknown_later", found)
+        self.assertNotIn("known_later", found)
+        self.assertIn("wrong_element", found)
+        self.assertNotIn("cast_value", found)
+
+    def test_outer_else_branch_does_not_prove(self):
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        Py_RETURN_NONE;
+    } else {
+        if (o == Py_None) {
+            return NULL;
+        }
+    }
+    return x;
+}
+"""
+        self.assertIn("f", self.flagged(code))
+
+    def test_not_equal_zero_on_status_apis(self):
+        code = """\
+static PyObject *
+f(PyObject *d, PyObject *k, PyObject *v)
+{
+    if (PyDict_SetItem(d, k, v) != 0)
+        return NULL;
+    if (PyObject_SetAttr(d, k, v) != 0)
+        return NULL;
+    if (PyUnicodeWriter_WriteChar(NULL, 'x') != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        self.assertNotIn("f", self.flagged(code))
+
+    def test_not_equal_zero_needs_a_known_status_api(self):
+        code = """\
+static PyObject *
+unknown_pointer(void)
+{
+    if (Custom_SetWidget() != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+returns_old_value(int fd)
+{
+    if (PySignal_SetWakeupFd(fd) != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+known_statuses(PyObject *m, PyObject *o, PyObject *cap)
+{
+    if (PyModule_SetDocString(m, "doc") != 0)
+        return NULL;
+    if (PySys_SetObject("x", o) != 0)
+        return NULL;
+    if (PyCapsule_SetName(cap, "n") != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        found = self.flagged(code)
+        self.assertIn("unknown_pointer", found)
+        self.assertIn("returns_old_value", found)
+        self.assertNotIn("known_statuses", found)
+
+    def test_clear_later_in_a_loop_body_is_assumed_to_run_first(self):
+        # A loop can run again, so a clear later in its body may already have
+        # run when the return is reached. The scanner does not track loop
+        # values, so it takes the cautious reading and reports the return.
+        code = """\
+static PyObject *
+f(PyObject *o, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        while (o) {
+            if (ready) {
+                return NULL;
+            }
+            PyErr_Clear();
+        }
+    }
+    return item;
+}
+"""
+        self.assertIn("f", self.flagged(code))
+
+    def test_loop_counter_that_returns_before_the_clear_is_a_known_limit(self):
+        # Safe in fact: only the first pass returns, and it does so before the
+        # clear. Seeing that needs value tracking (path-aware work in #73), so
+        # the return is reported for now.
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        for (int i = 0; i < 2; i++) {
+            if (i == 0) {
+                return NULL;
+            }
+            PyErr_Clear();
+        }
+    }
+    return item;
+}
+"""
+        self.assertIn("f", self.flagged(code))
+
+    def test_clear_after_the_return_does_not_matter(self):
+        code = """\
+static PyObject *
+f(PyObject *o, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        if (ready) {
+            return NULL;
+        }
+        PyErr_Clear();
+        Py_RETURN_NONE;
+    }
+    return item;
+}
+"""
+        self.assertNotIn("f", self.flagged(code))
+
+    def test_not_equal_zero_on_unknown_function_is_reported(self):
+        code = """\
+static PyObject *
+f(PyObject *d)
+{
+    if (helper(d) != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        self.assertIn("f", self.flagged(code))
+
+    def test_designated_initializer_member(self):
+        code = """\
+struct state { PyObject *set; PyObject *other; };
+
+static PyObject *
+f(void)
+{
+    struct state state = { .set = PyFrozenSet_New(NULL), .other = NULL };
+    if (state.set == NULL) {
+        return NULL;
+    }
+    return state.set;
+}
+
+static PyObject *
+g(void)
+{
+    struct state state = { .set = NULL, .other = helper() };
+    if (state.other == NULL) {
+        return NULL;
+    }
+    return state.other;
+}
+"""
+        found = self.flagged(code)
+        self.assertNotIn("f", found)
+        self.assertIn("g", found)
+
+    def test_array_initializer_element(self):
+        code = """\
+static PyObject *
+f(PyObject *x)
+{
+    PyObject *args[] = { NULL, PyLong_FromLong(3) };
+    if (args[1] == NULL) {
+        return NULL;
+    }
+    return args[1];
+}
+
+static PyObject *
+g(PyObject *x)
+{
+    PyObject *args[] = { helper(), PyLong_FromLong(3) };
+    if (args[0] == NULL) {
+        return NULL;
+    }
+    return args[0];
+}
+"""
+        found = self.flagged(code)
+        self.assertNotIn("f", found)
+        self.assertIn("g", found)
+
+
 if __name__ == "__main__":
     unittest.main()
