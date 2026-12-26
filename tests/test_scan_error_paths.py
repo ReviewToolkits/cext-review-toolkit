@@ -530,6 +530,346 @@ negated(PyObject *self, PyObject *args)
         self.assertNotIn("positive", found)
         self.assertIn("negated", found)
 
+    def test_switch_cases_are_entered_independently_and_fall_through(self):
+        code = """\
+static PyObject *
+clear_in_other_case(PyObject *o, int choice)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        switch (choice) {
+            case 1:
+                PyErr_Clear();
+                break;
+
+            case 2:
+                return NULL;
+        }
+    }
+
+    return item;
+}
+
+static PyObject *
+clear_by_fallthrough(PyObject *o, int choice)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        switch (choice) {
+            case 1:
+                PyErr_Clear();
+                /* Fall through. */
+
+            case 2:
+                return NULL;
+        }
+    }
+
+    return item;
+}
+
+static PyObject *
+clear_in_target_case(PyObject *o, int choice)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        switch (choice) {
+            case 1:
+                return o;
+
+            case 2:
+                PyErr_Clear();
+                return NULL;
+        }
+    }
+
+    return item;
+}
+"""
+        found = _return_without_exception_functions(code)
+
+        self.assertNotIn("clear_in_other_case", found)
+        self.assertIn("clear_by_fallthrough", found)
+        self.assertIn("clear_in_target_case", found)
+
+    def test_continue_inside_switch_skips_later_clear(self):
+        code = """\
+static PyObject *
+continue_skips_clear(PyObject *o, int choice, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        while (o) {
+            switch (choice) {
+                case 1:
+                    continue;
+                    PyErr_Clear();
+
+                    if (ready) {
+                        return NULL;
+                    }
+            }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertNotIn(
+            "continue_skips_clear",
+            _return_without_exception_functions(code),
+        )
+
+    def test_switch_with_default_continue_cannot_reach_following_clear(self):
+        code = """\
+static PyObject *
+unreachable_clear(PyObject *o, int choice, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        while (o) {
+            switch (choice) {
+                case 1:
+                    continue;
+                default:
+                    continue;
+            }
+
+            PyErr_Clear();
+
+            if (ready) {
+                return NULL;
+            }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertNotIn(
+            "unreachable_clear",
+            _return_without_exception_functions(code),
+        )
+
+    def test_loop_continue_preserves_state_for_possible_loop_exit(self):
+        code = """\
+static PyObject *
+clear_before_continue(PyObject *o, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        while (o) {
+            PyErr_Clear();
+            continue;
+        }
+
+        if (ready) {
+            return NULL;
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "clear_before_continue",
+            _return_without_exception_functions(code),
+        )
+
+    def test_loop_break_and_continue_preserve_distinct_states(self):
+        code = """\
+static PyObject *
+break_or_continue(PyObject *o, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        while (o) {
+            if (ready) {
+                PyErr_Clear();
+                break;
+            }
+
+            continue;
+        }
+
+        if (ready) {
+            return NULL;
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "break_or_continue",
+            _return_without_exception_functions(code),
+        )
+
+    def test_break_inside_switch_does_not_exit_enclosing_loop(self):
+        code = """\
+static PyObject *
+switch_break_keeps_loop_running(PyObject *o, int choice, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        while (o) {
+            switch (choice) {
+                case 1:
+                    PyErr_Clear();
+                    break;
+                default:
+                    break;
+            }
+
+            if (ready) {
+                return NULL;
+            }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "switch_break_keeps_loop_running",
+            _return_without_exception_functions(code),
+        )
+
+    def test_break_inside_loop_does_not_exit_enclosing_switch(self):
+        code = """\
+static PyObject *
+loop_break_keeps_switch_running(PyObject *o, int choice, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        switch (choice) {
+            case 1:
+                while (o) {
+                    PyErr_Clear();
+                    break;
+                }
+
+                if (ready) {
+                    return NULL;
+                }
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "loop_break_keeps_switch_running",
+            _return_without_exception_functions(code),
+        )
+
+    def test_continue_targets_nearest_enclosing_loop(self):
+        code = """\
+static PyObject *
+inner_continue_keeps_outer_path(PyObject *o, int should_return)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        for (int outer = 0; outer < 1; outer++) {
+            int inner = 1;
+
+            do {
+                continue;
+                PyErr_Clear();
+            } while (--inner > 0);
+
+            PyErr_Clear();
+
+            if (should_return) {
+                return NULL;
+            }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "inner_continue_keeps_outer_path",
+            _return_without_exception_functions(code),
+        )
+
+    def test_continue_inside_switch_targets_nearest_loop(self):
+        code = """\
+static PyObject *
+switch_continue_targets_inner_loop(
+    PyObject *o, int choice, int ready, int should_return)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        for (int outer = 0; outer < 1; outer++) {
+            do {
+                switch (choice) {
+                    case 1:
+                        continue;
+                    default:
+                        continue;
+                }
+
+                PyErr_Clear();
+            } while (ready-- > 0);
+
+            PyErr_Clear();
+
+            if (should_return) {
+                return NULL;
+            }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "switch_continue_targets_inner_loop",
+            _return_without_exception_functions(code),
+        )
+
+    def test_clear_after_target_return_inside_loop_is_ignored(self):
+        code = """\
+static PyObject *
+return_before_unreachable_clear(PyObject *o, int choice)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        switch (choice) {
+            case 1:
+                while (1) {
+                    return NULL;
+                    PyErr_Clear();
+                }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertNotIn(
+            "return_before_unreachable_clear",
+            _return_without_exception_functions(code),
+        )
+
     def test_apis_that_fail_without_an_exception_are_not_guards(self):
         code = """\
 static PyObject *
@@ -937,6 +1277,616 @@ static PyType_Spec iter_spec = {
         found = _return_without_exception_functions(code)
         self.assertNotIn("iter_next", found)
         self.assertIn("other", found)
+
+
+class TestReturnWithoutExceptionOuterGuards(unittest.TestCase):
+    """Outer ifs, `!= 0` tests and initializer targets (#79)."""
+
+    def flagged(self, code):
+        return _return_without_exception_functions(code)
+
+    def test_outer_if_proves_exception(self):
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        for (int i = 0; i < 3; i++) {
+            if (i == 2) {
+                return NULL;
+            }
+        }
+    }
+    return x;
+}
+"""
+        self.assertNotIn("f", self.flagged(code))
+
+    def test_outer_if_after_clear_is_reported(self):
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        PyErr_Clear();
+        if (o == Py_None) {
+            return NULL;
+        }
+    }
+    return x;
+}
+
+static PyObject *
+g(PyObject *o)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        while (o) {
+            PyErr_Clear();
+            if (o == Py_None) {
+                return NULL;
+            }
+        }
+    }
+    return x;
+}
+"""
+        found = self.flagged(code)
+        self.assertIn("f", found)
+        self.assertIn("g", found)
+
+    def test_outer_if_after_fetch_and_restore_is_accepted(self):
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *t, *v, *tb;
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        PyErr_Fetch(&t, &v, &tb);
+        Py_XDECREF(o);
+        PyErr_Restore(t, v, tb);
+        if (o == Py_None) {
+            return NULL;
+        }
+    }
+    return x;
+}
+
+static PyObject *
+g(PyObject *o)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        PyObject *e = PyErr_GetRaisedException();
+        Py_XDECREF(o);
+        PyErr_SetRaisedException(e);
+        if (o == Py_None) {
+            return NULL;
+        }
+    }
+    return x;
+}
+
+static PyObject *
+h(PyObject *o)
+{
+    PyObject *t, *v, *tb;
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        PyErr_Restore(t, v, tb);
+        PyErr_Fetch(&t, &v, &tb);
+        if (o == Py_None) {
+            return NULL;
+        }
+    }
+    return x;
+}
+"""
+        found = self.flagged(code)
+        self.assertNotIn("f", found)
+        self.assertNotIn("g", found)
+        self.assertIn("h", found)
+
+    def test_clear_in_the_nearest_branch_is_a_deliberate_swallow(self):
+        # `PyErr_Clear(); return NULL/0` right inside the error check is how
+        # code reports "no result" without an exception (for example
+        # CPython's syslog_get_argv, _abc._in_weak_set, multidict's
+        # get_mod_state_by_def_checked). The nearest guard is trusted, as it
+        # was before #79; only enclosing ifs are checked for a clear.
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        PyErr_Clear();
+        return NULL;
+    }
+    return item;
+}
+"""
+        self.assertNotIn("f", self.flagged(code))
+
+    def test_initializer_then_reassigned(self):
+        code = """\
+static PyObject *
+unknown_later(void)
+{
+    PyObject *a[] = { NULL, PyLong_FromLong(1) };
+    a[1] = helper();
+    if (a[1] == NULL) {
+        return NULL;
+    }
+    return a[1];
+}
+
+static PyObject *
+known_later(void)
+{
+    PyObject *a[] = { NULL, helper() };
+    a[1] = PyLong_FromLong(1);
+    if (a[1] == NULL) {
+        return NULL;
+    }
+    return a[1];
+}
+
+static PyObject *
+wrong_element(void)
+{
+    PyObject *a[] = { NULL, PyLong_FromLong(1) };
+    if (a[0] == NULL) {
+        return NULL;
+    }
+    return a[0];
+}
+
+static PyObject *
+cast_value(void)
+{
+    struct S { PyObject *set; } s = { .set = (PyObject *)PyFrozenSet_New(NULL) };
+    if (s.set == NULL) {
+        return NULL;
+    }
+    return s.set;
+}
+"""
+        found = self.flagged(code)
+        self.assertIn("unknown_later", found)
+        self.assertNotIn("known_later", found)
+        self.assertIn("wrong_element", found)
+        self.assertNotIn("cast_value", found)
+
+    def test_zero_result_of_a_status_api_is_success(self):
+        code = """\
+static PyObject *
+cap_eq(PyObject *cap)
+{
+    if (PyCapsule_SetName(cap, "example") == 0) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+doc_eq(PyObject *m)
+{
+    if (PyModule_SetDocString(m, "doc") == 0) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+writer_eq(PyObject *w)
+{
+    if (PyUnicodeWriter_WriteStr(w, w) == 0) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+doc_else(PyObject *m)
+{
+    if (PyModule_SetDocString(m, "doc") != 0) {
+        Py_RETURN_NONE;
+    }
+    else {
+        return NULL;
+    }
+}
+
+static PyObject *
+doc_not(PyObject *m)
+{
+    if (!PyModule_SetDocString(m, "doc")) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+doc_failure(PyObject *m)
+{
+    if (PyModule_SetDocString(m, "doc") != 0) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+doc_failure_else(PyObject *m)
+{
+    if (PyModule_SetDocString(m, "doc") == 0) {
+        Py_RETURN_NONE;
+    }
+    else {
+        return NULL;
+    }
+}
+"""
+        found = self.flagged(code)
+        for name in ("cap_eq", "doc_eq", "writer_eq", "doc_else", "doc_not"):
+            self.assertIn(name, found)
+        self.assertNotIn("doc_failure", found)
+        self.assertNotIn("doc_failure_else", found)
+
+    def test_unicode_error_setters_are_status_apis(self):
+        code = """\
+static PyObject *
+f(PyObject *exc)
+{
+    if (PyUnicodeEncodeError_SetStart(exc, 0) != 0)
+        return NULL;
+    if (PyUnicodeTranslateError_SetReason(exc, "r") != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        self.assertNotIn("f", self.flagged(code))
+
+    def test_clear_in_one_branch_and_restore_in_the_other(self):
+        code = """\
+static PyObject *
+clear_or_restore(PyObject *o, int condition, int ready)
+{
+    PyObject *type, *value, *tb;
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        PyErr_Fetch(&type, &value, &tb);
+        if (condition) {
+            PyErr_Clear();
+        }
+        else {
+            PyErr_Restore(type, value, tb);
+        }
+        if (ready) {
+            return NULL;
+        }
+    }
+    return item;
+}
+
+static PyObject *
+restore_or_clear(PyObject *o, int condition, int ready)
+{
+    PyObject *type, *value, *tb;
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        PyErr_Fetch(&type, &value, &tb);
+        if (condition) {
+            PyErr_Restore(type, value, tb);
+        }
+        else {
+            PyErr_Clear();
+        }
+        if (ready) {
+            return NULL;
+        }
+    }
+    return item;
+}
+
+static PyObject *
+restore_in_both(PyObject *o, int condition, int ready)
+{
+    PyObject *type, *value, *tb;
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        PyErr_Fetch(&type, &value, &tb);
+        if (condition) {
+            PyErr_Restore(type, value, tb);
+        }
+        else {
+            PyErr_Restore(type, value, tb);
+        }
+        if (ready) {
+            return NULL;
+        }
+    }
+    return item;
+}
+"""
+        found = self.flagged(code)
+        self.assertIn("clear_or_restore", found)
+        self.assertIn("restore_or_clear", found)
+        self.assertNotIn("restore_in_both", found)
+
+    def test_clear_in_a_branch_that_returns_does_not_reach_later_code(self):
+        code = """\
+static PyObject *
+f(PyObject *o, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        if (PyErr_ExceptionMatches(PyExc_KeyError)) {
+            PyErr_Clear();
+            return o;
+        }
+        if (ready) {
+            return NULL;
+        }
+    }
+    return item;
+}
+
+static PyObject *
+in_loop(PyObject *o)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        if (o != Py_None) {
+            while (o) {
+                PyErr_Clear();
+                return NULL;
+            }
+        }
+    }
+    return item;
+}
+"""
+        found = self.flagged(code)
+        self.assertNotIn("f", found)
+        self.assertIn("in_loop", found)
+
+    def test_sre_compile_template_shape(self):
+        # Modules/_sre/sre.c compile_template: the else returns inside an
+        # outer `result == NULL && PyErr_ExceptionMatches(...)` check, and the
+        # other branches clear the exception instead.
+        code = """\
+static PyObject *
+compile_template(PyObject *func, PyObject *pattern, PyObject *template)
+{
+    PyObject *args[] = {pattern, template};
+    PyObject *result = PyObject_Vectorcall(func, args, 2, NULL);
+
+    if (result == NULL && PyErr_ExceptionMatches(PyExc_TypeError)) {
+        if (PyUnicode_Check(template) && !PyUnicode_CheckExact(template)) {
+            PyErr_Clear();
+            template = _PyUnicode_Copy(template);
+        }
+        else if (PyObject_CheckBuffer(template) && !PyBytes_CheckExact(template)) {
+            PyErr_Clear();
+            template = PyBytes_FromObject(template);
+        }
+        else {
+            return NULL;
+        }
+        if (template == NULL) {
+            return NULL;
+        }
+        args[1] = template;
+        result = PyObject_Vectorcall(func, args, 2, NULL);
+        Py_DECREF(template);
+    }
+    return result;
+}
+"""
+        found = self.flagged(code)
+        # The else return is fine; `return NULL` after `template == NULL` is
+        # also a returned failure of _PyUnicode_Copy / PyBytes_FromObject.
+        self.assertNotIn("compile_template", found)
+
+    def test_outer_else_branch_does_not_prove(self):
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *x = PyObject_GetItem(o, o);
+    if (x == NULL) {
+        Py_RETURN_NONE;
+    } else {
+        if (o == Py_None) {
+            return NULL;
+        }
+    }
+    return x;
+}
+"""
+        self.assertIn("f", self.flagged(code))
+
+    def test_not_equal_zero_on_status_apis(self):
+        code = """\
+static PyObject *
+f(PyObject *d, PyObject *k, PyObject *v)
+{
+    if (PyDict_SetItem(d, k, v) != 0)
+        return NULL;
+    if (PyObject_SetAttr(d, k, v) != 0)
+        return NULL;
+    if (PyUnicodeWriter_WriteChar(NULL, 'x') != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        self.assertNotIn("f", self.flagged(code))
+
+    def test_not_equal_zero_needs_a_known_status_api(self):
+        code = """\
+static PyObject *
+unknown_pointer(void)
+{
+    if (Custom_SetWidget() != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+returns_old_value(int fd)
+{
+    if (PySignal_SetWakeupFd(fd) != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+known_statuses(PyObject *m, PyObject *o, PyObject *cap)
+{
+    if (PyModule_SetDocString(m, "doc") != 0)
+        return NULL;
+    if (PySys_SetObject("x", o) != 0)
+        return NULL;
+    if (PyCapsule_SetName(cap, "n") != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        found = self.flagged(code)
+        self.assertIn("unknown_pointer", found)
+        self.assertIn("returns_old_value", found)
+        self.assertNotIn("known_statuses", found)
+
+    def test_clear_later_in_a_loop_body_is_assumed_to_run_first(self):
+        # A loop can run again, so a clear later in its body may already have
+        # run when the return is reached. The scanner does not track loop
+        # values, so it takes the cautious reading and reports the return.
+        code = """\
+static PyObject *
+f(PyObject *o, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        while (o) {
+            if (ready) {
+                return NULL;
+            }
+            PyErr_Clear();
+        }
+    }
+    return item;
+}
+"""
+        self.assertIn("f", self.flagged(code))
+
+    def test_loop_counter_that_returns_before_the_clear_is_a_known_limit(self):
+        # Safe in fact: only the first pass returns, and it does so before the
+        # clear. Seeing that needs value tracking (path-aware work in #73), so
+        # the return is reported for now.
+        code = """\
+static PyObject *
+f(PyObject *o)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        for (int i = 0; i < 2; i++) {
+            if (i == 0) {
+                return NULL;
+            }
+            PyErr_Clear();
+        }
+    }
+    return item;
+}
+"""
+        self.assertIn("f", self.flagged(code))
+
+    def test_clear_after_the_return_does_not_matter(self):
+        code = """\
+static PyObject *
+f(PyObject *o, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+    if (item == NULL) {
+        if (ready) {
+            return NULL;
+        }
+        PyErr_Clear();
+        Py_RETURN_NONE;
+    }
+    return item;
+}
+"""
+        self.assertNotIn("f", self.flagged(code))
+
+    def test_not_equal_zero_on_unknown_function_is_reported(self):
+        code = """\
+static PyObject *
+f(PyObject *d)
+{
+    if (helper(d) != 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+"""
+        self.assertIn("f", self.flagged(code))
+
+    def test_designated_initializer_member(self):
+        code = """\
+struct state { PyObject *set; PyObject *other; };
+
+static PyObject *
+f(void)
+{
+    struct state state = { .set = PyFrozenSet_New(NULL), .other = NULL };
+    if (state.set == NULL) {
+        return NULL;
+    }
+    return state.set;
+}
+
+static PyObject *
+g(void)
+{
+    struct state state = { .set = NULL, .other = helper() };
+    if (state.other == NULL) {
+        return NULL;
+    }
+    return state.other;
+}
+"""
+        found = self.flagged(code)
+        self.assertNotIn("f", found)
+        self.assertIn("g", found)
+
+    def test_array_initializer_element(self):
+        code = """\
+static PyObject *
+f(PyObject *x)
+{
+    PyObject *args[] = { NULL, PyLong_FromLong(3) };
+    if (args[1] == NULL) {
+        return NULL;
+    }
+    return args[1];
+}
+
+static PyObject *
+g(PyObject *x)
+{
+    PyObject *args[] = { helper(), PyLong_FromLong(3) };
+    if (args[0] == NULL) {
+        return NULL;
+    }
+    return args[0];
+}
+"""
+        found = self.flagged(code)
+        self.assertNotIn("f", found)
+        self.assertIn("g", found)
 
 
 if __name__ == "__main__":

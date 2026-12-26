@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tree_sitter_utils import (
     find_calls_in_scope,
     find_return_statements,
+    get_declarator_name,
     get_node_text,
     walk_descendants,
 )
@@ -117,6 +118,49 @@ _STATUS_VERB_SUFFIX = re.compile(
     r"|SetSlice|DelSlice)"
 )
 
+# More int-returning APIs for which `f(...) != 0` means failure: they return 0
+# on success, and nonzero with an exception set on failure. The list is
+# explicit on purpose, because a name does not say what a function returns
+# (PySignal_SetWakeupFd returns the previous file descriptor, and a local
+# Set* helper may return a pointer). Unknown names are not accepted.
+_NONZERO_ERROR_APIS = frozenset(
+    {
+        "PyCapsule_SetContext",
+        "PyCapsule_SetDestructor",
+        "PyCapsule_SetName",
+        "PyCapsule_SetPointer",
+        "PyDict_MergeFromSeq2",
+        "PyModule_SetDocString",
+        "PySys_SetObject",
+        "PyUnicodeDecodeError_SetEnd",
+        "PyUnicodeDecodeError_SetReason",
+        "PyUnicodeDecodeError_SetStart",
+        "PyUnicodeEncodeError_SetEnd",
+        "PyUnicodeEncodeError_SetReason",
+        "PyUnicodeEncodeError_SetStart",
+        "PyUnicodeTranslateError_SetEnd",
+        "PyUnicodeTranslateError_SetReason",
+        "PyUnicodeTranslateError_SetStart",
+    }
+)
+_NONZERO_ERROR_PATTERN = re.compile(r"PyUnicodeWriter_(?:Write|Format)\w*")
+
+# Calls that drop the pending exception, so an earlier proof no longer holds.
+_EXCEPTION_CLEARING_APIS = {
+    "PyErr_Clear",
+    "PyErr_Fetch",
+    "PyErr_GetRaisedException",
+    "PyErr_Print",
+    "PyErr_PrintEx",
+    "PyErr_WriteUnraisable",
+}
+
+# Calls that put a held exception back, undoing an earlier Fetch or
+# GetRaisedException (the usual cleanup pattern).
+_EXCEPTION_RESTORING_APIS = {"PyErr_Restore", "PyErr_SetRaisedException"}
+
+_LOOP_NODES = ("for_statement", "while_statement", "do_statement")
+
 _COMPARISON_OPS = {"==", "!=", "<", ">", "<=", ">="}
 _FLIPPED_OPS = {"<": ">", ">": "<", "<=": ">=", ">=": "<=", "==": "==", "!=": "!="}
 
@@ -167,7 +211,9 @@ def _check_missing_null_check(func, source_bytes, api_tables):
         if call["function_name"] not in new_ref_apis:
             continue
 
-        var = find_assigned_variable(call["node"], source_bytes)
+        var = _initializer_target(call["node"], source_bytes)
+        if var is None:
+            var = find_assigned_variable(call["node"], source_bytes)
         if not var:
             continue
 
@@ -228,6 +274,43 @@ def _inside_call_arguments(node) -> bool:
     return False
 
 
+def _initializer_target(call_node, source_bytes: bytes) -> str | None:
+    """Name of the member or element a call initializes, e.g. `state.set`.
+
+    Covers `T v = { .set = f() }` and `PyObject *args[] = { NULL, f() }`, so a
+    later `v.set == NULL` or `args[1] == NULL` is tied to `f`. Returns None for
+    a call that is not directly an initializer value.
+    """
+    node = call_node
+    parent = node.parent
+    while parent is not None and parent.type == "cast_expression":
+        node, parent = parent, parent.parent
+    if parent is None:
+        return None
+    if parent.type == "initializer_pair":
+        designators = "".join(
+            get_node_text(c, source_bytes)
+            for c in parent.children
+            if c.type in ("field_designator", "subscript_designator")
+        )
+        suffix = designators
+        listing = parent.parent
+    elif parent.type == "initializer_list":
+        elements = [c for c in parent.named_children if c.type != "comment"]
+        if any(c.type == "initializer_pair" for c in elements):
+            return None
+        suffix = f"[{[c.id for c in elements].index(node.id)}]"
+        listing = parent
+    else:
+        return None
+    declarator = listing.parent if listing is not None else None
+    if declarator is None or declarator.type != "init_declarator":
+        return None
+    decl = declarator.child_by_field_name("declarator")
+    name = get_declarator_name(decl, source_bytes) if decl is not None else None
+    return f"{name}{suffix}" if name else None
+
+
 def _last_assigned_calls(all_calls, source_bytes: bytes, ret_byte: int):
     """Map each variable to the API of the last outermost call assigned to it.
 
@@ -241,7 +324,9 @@ def _last_assigned_calls(all_calls, source_bytes: bytes, ret_byte: int):
             break
         if _inside_call_arguments(call["node"]):
             continue
-        var = find_assigned_variable(call["node"], source_bytes)
+        var = _initializer_target(call["node"], source_bytes)
+        if var is None:
+            var = find_assigned_variable(call["node"], source_bytes)
         if var:
             last[var.replace(" ", "")] = call["function_name"]
     return last
@@ -332,7 +417,8 @@ class _ExceptionProof:
             return False
         if api in _AMBIGUOUS_ERROR_VALUE_APIS:
             return False
-        if _STATUS_VERB_SUFFIX.fullmatch(api):
+        if _nonzero_means_error(api):
+            # Zero is success for these, so a zero result proves nothing.
             return False
         return self._is_py_api(api)
 
@@ -401,7 +487,7 @@ class _ExceptionProof:
             if not equal:
                 # `PyList_Append(...) != 0`: a mutator that returns 0 on
                 # success has failed.
-                return right_text == "0" and bool(_STATUS_VERB_SUFFIX.fullmatch(api))
+                return right_text == "0" and _nonzero_means_error(api)
             if right_text in ("NULL", "0"):
                 return self._null_means_exception(api)
             return self._negative_means_exception(api)
@@ -417,6 +503,281 @@ class _ExceptionProof:
         return holds and self._negative_means_exception(api)
 
 
+def _nonzero_means_error(api: str) -> bool:
+    """Check if `api(...) != 0` is a failure test for this API."""
+    return (
+        bool(_STATUS_VERB_SUFFIX.fullmatch(api))
+        or api in _NONZERO_ERROR_APIS
+        or bool(_NONZERO_ERROR_PATTERN.fullmatch(api))
+    )
+
+
+_SEQUENCE_NODES = (
+    "compound_statement",
+    "else_clause",
+    "labeled_statement",
+    "case_statement",
+)
+
+
+def _apply_calls(node, source_bytes: bytes, states: frozenset) -> frozenset:
+    """Update the possible exception states for the calls inside ``node``.
+
+    A state is True when the exception may have been cleared. Calls are taken
+    in source order: a clearing call leaves it cleared, a restoring call puts
+    it back.
+    """
+    if not states:
+        return states
+    calls = find_calls_in_scope(
+        node,
+        source_bytes,
+        api_names=_EXCEPTION_CLEARING_APIS | _EXCEPTION_RESTORING_APIS,
+    )
+    for call in sorted(calls, key=lambda c: c["start_byte"]):
+        states = frozenset({call["function_name"] in _EXCEPTION_CLEARING_APIS})
+    return states
+
+
+
+class _Flow:
+    """Where break and continue send the exception states."""
+
+    def __init__(self, enclosing=None, is_loop=False):
+        self.breaks = frozenset()
+        self.continues = frozenset()
+        self.loop = self if is_loop else (enclosing.loop if enclosing else None)
+
+
+def _flow_for_node(node):
+    """Find the nearest breakable construct enclosing ``node``.
+
+    A break belongs to the nearest loop or switch. A continue belongs to
+    the nearest enclosing loop, even when a switch is nested inside it.
+    """
+    ancestor = node.parent
+    nearest_loop = None
+    nearest_breakable = None
+
+    while ancestor is not None:
+        if ancestor.type in _LOOP_NODES and nearest_loop is None:
+            nearest_loop = ancestor
+
+        if (
+            nearest_breakable is None
+            and (
+                ancestor.type in _LOOP_NODES
+                or ancestor.type == "switch_statement"
+            )
+        ):
+            nearest_breakable = ancestor
+
+        ancestor = ancestor.parent
+
+    loop_flow = _Flow(is_loop=True) if nearest_loop is not None else None
+
+    if nearest_breakable is not None and nearest_breakable.type == "switch_statement":
+        return _Flow(loop_flow)
+
+    return loop_flow
+
+
+def _states_after(
+    node, source_bytes: bytes, states: frozenset, target, flow=None
+) -> frozenset:
+    """Possible exception states (True = may be cleared) after running ``node``.
+
+    Branches of an if are alternatives, so their results are joined and not
+    run one after the other. A loop body may run any number of times. A branch
+    that ends in a return, break or continue does not continue, so it adds no
+    state to what follows it (a return adds none at all, except ``target``, the
+    return being checked, which may sit inside a loop on the way).
+    """
+    if not states:
+        return states
+
+    kind = node.type
+
+    if kind == "if_statement":
+        cond = node.child_by_field_name("condition")
+        if cond is not None:
+            states = _apply_calls(cond, source_bytes, states)
+
+        taken = node.child_by_field_name("consequence")
+        other = node.child_by_field_name("alternative")
+
+        result = states
+        if taken is not None:
+            result = _states_after(taken, source_bytes, states, target, flow)
+
+        if other is not None:
+            result |= _states_after(other, source_bytes, states, target, flow)
+        else:
+            result |= states
+
+        return result
+
+    if kind in _LOOP_NODES:
+        loop = _Flow(flow, is_loop=True)
+
+        once = _in_order(node, source_bytes, states, target, loop)
+        again = states | once | loop.continues
+        twice = _in_order(node, source_bytes, again, target, loop)
+
+        # The loop may not run, may end after a pass, or may be left by a break.
+        return states | once | twice | loop.continues | loop.breaks
+
+    if kind == "switch_statement":
+        cond = node.child_by_field_name("condition")
+        if cond is not None:
+            states = _apply_calls(cond, source_bytes, states)
+
+        body = node.child_by_field_name("body")
+        if body is None:
+            return states
+
+        fall, left = _run_switch_body(
+            body, source_bytes, states, target, flow
+        )
+
+        has_default = any(
+            case.type == "case_statement"
+            and any(child.type == "default" for child in case.children)
+            for case in body.named_children
+        )
+
+        # Without a default, no case may match. With a default,
+        # execution must enter a case, so only fallthrough and
+        # switch-break states can reach the code after the switch.
+        unmatched = frozenset() if has_default else states
+
+        return unmatched | fall | left
+
+    if kind in _SEQUENCE_NODES:
+        return _in_order(node, source_bytes, states, target, flow)
+
+    states = _apply_calls(node, source_bytes, states)
+
+    if kind == "return_statement":
+        return frozenset()
+
+    if kind == "break_statement" and flow is not None:
+        flow.breaks |= states
+        return frozenset()
+
+    if kind == "continue_statement" and flow is not None and flow.loop is not None:
+        flow.loop.continues |= states
+        return frozenset()
+
+    return states
+
+
+def _in_order(
+    node, source_bytes: bytes, states: frozenset, target, flow=None
+) -> frozenset:
+    for child in node.named_children:
+        states = _states_after(child, source_bytes, states, target, flow)
+    return states
+
+
+def _run_switch_body(
+    body, source_bytes: bytes, entry: frozenset, target, flow=None, stop=None
+):
+    """Walk the cases of a switch body.
+
+    A case label can be reached by jumping to it from the switch (``entry``)
+    or by falling through from the case above it. A break ends the path inside
+    the switch and hands its states to the code after it.
+
+    Returns ``(fall, left)``: the states falling out of the last case and the
+    states of every break. With ``stop`` (a case on the way to the return being
+    checked), returns the states entering that case.
+    """
+    inner = _Flow(flow)
+    fall = frozenset()
+
+    for case in body.named_children:
+        if case.type == "case_statement":
+            states = entry | fall
+        else:
+            states = fall
+
+        if stop is not None and case.id == stop.id:
+            return states, None
+
+        fall = _in_order(case, source_bytes, states, target, inner)
+
+    return fall, inner.breaks
+
+
+
+def _clears_exception_between(chain, source_bytes: bytes) -> bool:
+    """Check if code on the way from a proving branch to a return may clear it.
+
+    ``chain`` runs from the node just inside the proving branch down to the
+    return. Only code that runs before the return counts: statements earlier in
+    each block on the way, the conditions of the ifs and switches on the way,
+    and the whole of any loop on the way.
+
+    The other branch of an if is an alternative to the one taken. Other switch
+    cases do not count, except a case above that falls through into this one.
+    If one path through earlier code clears the exception and another restores
+    it, the clear still counts.
+    """
+    target = chain[-1]
+    states = frozenset({False})
+
+    for i, node in enumerate(chain):
+        child = chain[i + 1] if i + 1 < len(chain) else None
+        parent = node.parent
+
+        if node.type == "compound_statement" and child is not None:
+            flow = _flow_for_node(node)
+
+            if parent is not None and parent.type == "switch_statement":
+                states, _ = _run_switch_body(
+                    node,
+                    source_bytes,
+                    states,
+                    target,
+                    flow,
+                    stop=child,
+                )
+            else:
+                for sibling in node.named_children:
+                    if sibling.id == child.id:
+                        break
+
+                    states = _states_after(
+                        sibling, source_bytes, states, target, flow
+                    )
+
+        elif node.type == "case_statement" and child is not None:
+            flow = _flow_for_node(node)
+
+            for sibling in node.named_children:
+                if sibling.id == child.id:
+                    break
+
+                states = _states_after(
+                    sibling, source_bytes, states, target, flow
+                )
+
+        elif node.type in ("if_statement", "switch_statement"):
+            cond = node.child_by_field_name("condition")
+            if cond is not None:
+                states = _apply_calls(cond, source_bytes, states)
+
+        elif node.type in _LOOP_NODES:
+            states = _states_after(node, source_bytes, states, target)
+
+        if not states:
+            return False
+
+    return True in states
+
+
+
 def _is_guarded_by_exception_setting_api(
     ret_node,
     body,
@@ -428,27 +789,44 @@ def _is_guarded_by_exception_setting_api(
 ) -> bool:
     """Check if a return is inside an error check that implies an exception.
 
-    Looks at the nearest enclosing if-statement. Its condition, read for the
-    branch the return is in, must test the failure of an API that sets an
-    exception, either as a call in the condition or through a variable
-    assigned from such a call.
+    Looks at the enclosing if-statements, innermost first. The condition of one,
+    read for the branch the return is in, must test the failure of an API that
+    sets an exception, either as a call in the condition or through a variable
+    assigned from such a call. For an if further out, the exception must also
+    not be cleared (PyErr_Clear and the like) on the way to the return.
     """
+    proof = _ExceptionProof(
+        new_ref_apis,
+        no_proof,
+        _last_assigned_calls(all_calls, source_bytes, ret_byte),
+        source_bytes,
+    )
+    chain = [ret_node]
     node = ret_node
     parent = ret_node.parent
+    nearest = True
     while parent and parent != body:
         if parent.type == "if_statement":
             cond = parent.child_by_field_name("condition")
-            if cond is None:
-                return False
             alternative = parent.child_by_field_name("alternative")
             in_else = alternative is not None and node.id == alternative.id
-            proof = _ExceptionProof(
-                new_ref_apis,
-                no_proof,
-                _last_assigned_calls(all_calls, source_bytes, ret_byte),
-                source_bytes,
-            )
-            return proof.implies(cond, not in_else)
+            if cond is not None and proof.implies(cond, not in_else):
+                has_switch = any(
+                    ancestor.type == "switch_statement"
+                    for ancestor in chain
+                )
+
+                if not nearest or has_switch:
+                    cleared = _clears_exception_between(
+                        list(reversed(chain)), source_bytes
+                    )
+                else:
+                    cleared = False
+
+                if not cleared:
+                    return True
+            nearest = False
+        chain.append(parent)
         node = parent
         parent = parent.parent
     return False
