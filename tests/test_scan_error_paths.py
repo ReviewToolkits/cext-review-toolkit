@@ -530,6 +530,321 @@ negated(PyObject *self, PyObject *args)
         self.assertNotIn("positive", found)
         self.assertIn("negated", found)
 
+    def test_switch_cases_are_entered_independently_and_fall_through(self):
+        code = """\
+static PyObject *
+clear_in_other_case(PyObject *o, int choice)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        switch (choice) {
+            case 1:
+                PyErr_Clear();
+                break;
+
+            case 2:
+                return NULL;
+        }
+    }
+
+    return item;
+}
+
+static PyObject *
+clear_by_fallthrough(PyObject *o, int choice)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        switch (choice) {
+            case 1:
+                PyErr_Clear();
+                /* Fall through. */
+
+            case 2:
+                return NULL;
+        }
+    }
+
+    return item;
+}
+
+static PyObject *
+clear_in_target_case(PyObject *o, int choice)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        switch (choice) {
+            case 1:
+                return o;
+
+            case 2:
+                PyErr_Clear();
+                return NULL;
+        }
+    }
+
+    return item;
+}
+"""
+        found = _return_without_exception_functions(code)
+
+        self.assertNotIn("clear_in_other_case", found)
+        self.assertIn("clear_by_fallthrough", found)
+        self.assertIn("clear_in_target_case", found)
+
+    def test_continue_inside_switch_skips_later_clear(self):
+        code = """\
+static PyObject *
+continue_skips_clear(PyObject *o, int choice, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        while (o) {
+            switch (choice) {
+                case 1:
+                    continue;
+                    PyErr_Clear();
+
+                    if (ready) {
+                        return NULL;
+                    }
+            }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertNotIn(
+            "continue_skips_clear",
+            _return_without_exception_functions(code),
+        )
+
+    def test_switch_with_default_continue_cannot_reach_following_clear(self):
+        code = """\
+static PyObject *
+unreachable_clear(PyObject *o, int choice, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        while (o) {
+            switch (choice) {
+                case 1:
+                    continue;
+                default:
+                    continue;
+            }
+
+            PyErr_Clear();
+
+            if (ready) {
+                return NULL;
+            }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertNotIn(
+            "unreachable_clear",
+            _return_without_exception_functions(code),
+        )
+
+    def test_loop_continue_preserves_state_for_possible_loop_exit(self):
+        code = """\
+static PyObject *
+clear_before_continue(PyObject *o, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        while (o) {
+            PyErr_Clear();
+            continue;
+        }
+
+        if (ready) {
+            return NULL;
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "clear_before_continue",
+            _return_without_exception_functions(code),
+        )
+
+    def test_loop_break_and_continue_preserve_distinct_states(self):
+        code = """\
+static PyObject *
+break_or_continue(PyObject *o, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        while (o) {
+            if (ready) {
+                PyErr_Clear();
+                break;
+            }
+
+            continue;
+        }
+
+        if (ready) {
+            return NULL;
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "break_or_continue",
+            _return_without_exception_functions(code),
+        )
+
+    def test_break_inside_switch_does_not_exit_enclosing_loop(self):
+        code = """\
+static PyObject *
+switch_break_keeps_loop_running(PyObject *o, int choice, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        while (o) {
+            switch (choice) {
+                case 1:
+                    PyErr_Clear();
+                    break;
+                default:
+                    break;
+            }
+
+            if (ready) {
+                return NULL;
+            }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "switch_break_keeps_loop_running",
+            _return_without_exception_functions(code),
+        )
+
+    def test_break_inside_loop_does_not_exit_enclosing_switch(self):
+        code = """\
+static PyObject *
+loop_break_keeps_switch_running(PyObject *o, int choice, int ready)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        switch (choice) {
+            case 1:
+                while (o) {
+                    PyErr_Clear();
+                    break;
+                }
+
+                if (ready) {
+                    return NULL;
+                }
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "loop_break_keeps_switch_running",
+            _return_without_exception_functions(code),
+        )
+
+    def test_continue_targets_nearest_enclosing_loop(self):
+        code = """\
+static PyObject *
+inner_continue_keeps_outer_path(PyObject *o, int should_return)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        for (int outer = 0; outer < 1; outer++) {
+            int inner = 1;
+
+            do {
+                continue;
+                PyErr_Clear();
+            } while (--inner > 0);
+
+            PyErr_Clear();
+
+            if (should_return) {
+                return NULL;
+            }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "inner_continue_keeps_outer_path",
+            _return_without_exception_functions(code),
+        )
+
+    def test_continue_inside_switch_targets_nearest_loop(self):
+        code = """\
+static PyObject *
+switch_continue_targets_inner_loop(
+    PyObject *o, int choice, int ready, int should_return)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        for (int outer = 0; outer < 1; outer++) {
+            do {
+                switch (choice) {
+                    case 1:
+                        continue;
+                    default:
+                        continue;
+                }
+
+                PyErr_Clear();
+            } while (ready-- > 0);
+
+            PyErr_Clear();
+
+            if (should_return) {
+                return NULL;
+            }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertIn(
+            "switch_continue_targets_inner_loop",
+            _return_without_exception_functions(code),
+        )
+
     def test_apis_that_fail_without_an_exception_are_not_guards(self):
         code = """\
 static PyObject *

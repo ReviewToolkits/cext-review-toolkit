@@ -1,7 +1,5 @@
 {
   "false_positives": [
-    "error_paths/exceptions.c::correct_array_initializer::missing_null_check::args",
-    "error_paths/exceptions.c::correct_designated_initializer::missing_null_check::state",
     "refcounts/borrowed.c::buggy_borrowed_across_call::potential_leak_on_error::res",
     "refcounts/borrowed.c::fixed_borrowed_across_call::borrowed_ref_across_call::item",
     "refcounts/borrowed.c::fixed_borrowed_across_call::potential_leak_on_error::res",

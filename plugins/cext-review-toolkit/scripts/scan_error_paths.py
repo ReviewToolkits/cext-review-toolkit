@@ -211,7 +211,9 @@ def _check_missing_null_check(func, source_bytes, api_tables):
         if call["function_name"] not in new_ref_apis:
             continue
 
-        var = find_assigned_variable(call["node"], source_bytes)
+        var = _initializer_target(call["node"], source_bytes)
+        if var is None:
+            var = find_assigned_variable(call["node"], source_bytes)
         if not var:
             continue
 
@@ -537,46 +539,176 @@ def _apply_calls(node, source_bytes: bytes, states: frozenset) -> frozenset:
     return states
 
 
-def _states_after(node, source_bytes: bytes, states: frozenset, target) -> frozenset:
+
+class _Flow:
+    """Where break and continue send the exception states."""
+
+    def __init__(self, enclosing=None, is_loop=False):
+        self.breaks = frozenset()
+        self.continues = frozenset()
+        self.loop = self if is_loop else (enclosing.loop if enclosing else None)
+
+
+def _flow_for_node(node):
+    """Find the nearest breakable construct enclosing ``node``.
+
+    A break belongs to the nearest loop or switch. A continue belongs to
+    the nearest enclosing loop, even when a switch is nested inside it.
+    """
+    ancestor = node.parent
+    nearest_loop = None
+    nearest_breakable = None
+
+    while ancestor is not None:
+        if ancestor.type in _LOOP_NODES and nearest_loop is None:
+            nearest_loop = ancestor
+
+        if (
+            nearest_breakable is None
+            and (
+                ancestor.type in _LOOP_NODES
+                or ancestor.type == "switch_statement"
+            )
+        ):
+            nearest_breakable = ancestor
+
+        ancestor = ancestor.parent
+
+    loop_flow = _Flow(is_loop=True) if nearest_loop is not None else None
+
+    if nearest_breakable is not None and nearest_breakable.type == "switch_statement":
+        return _Flow(loop_flow)
+
+    return loop_flow
+
+
+def _states_after(
+    node, source_bytes: bytes, states: frozenset, target, flow=None
+) -> frozenset:
     """Possible exception states (True = may be cleared) after running ``node``.
 
     Branches of an if are alternatives, so their results are joined and not
     run one after the other. A loop body may run any number of times. A branch
-    that ends in a return does not continue, so it adds no state (except ``target``, the
+    that ends in a return, break or continue does not continue, so it adds no
+    state to what follows it (a return adds none at all, except ``target``, the
     return being checked, which may sit inside a loop on the way).
     """
     if not states:
         return states
+
     kind = node.type
+
     if kind == "if_statement":
         cond = node.child_by_field_name("condition")
         if cond is not None:
             states = _apply_calls(cond, source_bytes, states)
+
         taken = node.child_by_field_name("consequence")
         other = node.child_by_field_name("alternative")
-        result = _states_after(taken, source_bytes, states, target) if taken else states
-        result |= (
-            _states_after(other, source_bytes, states, target) if other else states
-        )
+
+        result = states
+        if taken is not None:
+            result = _states_after(taken, source_bytes, states, target, flow)
+
+        if other is not None:
+            result |= _states_after(other, source_bytes, states, target, flow)
+        else:
+            result |= states
+
         return result
+
     if kind in _LOOP_NODES:
-        once = _in_order(node, source_bytes, states, target)
-        twice = _in_order(node, source_bytes, once, target)
-        return states | once | twice
+        loop = _Flow(flow, is_loop=True)
+
+        once = _in_order(node, source_bytes, states, target, loop)
+        again = states | once | loop.continues
+        twice = _in_order(node, source_bytes, again, target, loop)
+
+        # The loop may not run, may end after a pass, or may be left by a break.
+        return states | once | twice | loop.continues | loop.breaks
+
     if kind == "switch_statement":
-        return states | _in_order(node, source_bytes, states, target)
+        cond = node.child_by_field_name("condition")
+        if cond is not None:
+            states = _apply_calls(cond, source_bytes, states)
+
+        body = node.child_by_field_name("body")
+        if body is None:
+            return states
+
+        fall, left = _run_switch_body(
+            body, source_bytes, states, target, flow
+        )
+
+        has_default = any(
+            case.type == "case_statement"
+            and any(child.type == "default" for child in case.children)
+            for case in body.named_children
+        )
+
+        # Without a default, no case may match. With a default,
+        # execution must enter a case, so only fallthrough and
+        # switch-break states can reach the code after the switch.
+        unmatched = frozenset() if has_default else states
+
+        return unmatched | fall | left
+
     if kind in _SEQUENCE_NODES:
-        return _in_order(node, source_bytes, states, target)
+        return _in_order(node, source_bytes, states, target, flow)
+
     states = _apply_calls(node, source_bytes, states)
+
     if kind == "return_statement" and node.id != target.id:
         return frozenset()
+
+    if kind == "break_statement" and flow is not None:
+        flow.breaks |= states
+        return frozenset()
+
+    if kind == "continue_statement" and flow is not None and flow.loop is not None:
+        flow.loop.continues |= states
+        return frozenset()
+
     return states
 
 
-def _in_order(node, source_bytes: bytes, states: frozenset, target) -> frozenset:
+def _in_order(
+    node, source_bytes: bytes, states: frozenset, target, flow=None
+) -> frozenset:
     for child in node.named_children:
-        states = _states_after(child, source_bytes, states, target)
+        states = _states_after(child, source_bytes, states, target, flow)
     return states
+
+
+def _run_switch_body(
+    body, source_bytes: bytes, entry: frozenset, target, flow=None, stop=None
+):
+    """Walk the cases of a switch body.
+
+    A case label can be reached by jumping to it from the switch (``entry``)
+    or by falling through from the case above it. A break ends the path inside
+    the switch and hands its states to the code after it.
+
+    Returns ``(fall, left)``: the states falling out of the last case and the
+    states of every break. With ``stop`` (a case on the way to the return being
+    checked), returns the states entering that case.
+    """
+    inner = _Flow(flow)
+    fall = frozenset()
+
+    for case in body.named_children:
+        if case.type == "case_statement":
+            states = entry | fall
+        else:
+            states = fall
+
+        if stop is not None and case.id == stop.id:
+            return states, None
+
+        fall = _in_order(case, source_bytes, states, target, inner)
+
+    return fall, inner.breaks
+
 
 
 def _clears_exception_between(chain, source_bytes: bytes) -> bool:
@@ -584,28 +716,66 @@ def _clears_exception_between(chain, source_bytes: bytes) -> bool:
 
     ``chain`` runs from the node just inside the proving branch down to the
     return. Only code that runs before the return counts: statements earlier in
-    each block on the way, the conditions of the ifs on the way, and the whole
-    of any loop on the way. The other branch of an if is an alternative to the
-    one taken, so it does not count. If one path through earlier code clears the
-    exception and another restores it, the clear still counts.
+    each block on the way, the conditions of the ifs and switches on the way,
+    and the whole of any loop on the way.
+
+    The other branch of an if is an alternative to the one taken. Other switch
+    cases do not count, except a case above that falls through into this one.
+    If one path through earlier code clears the exception and another restores
+    it, the clear still counts.
     """
+    target = chain[-1]
     states = frozenset({False})
+
     for i, node in enumerate(chain):
         child = chain[i + 1] if i + 1 < len(chain) else None
+        parent = node.parent
+
         if node.type == "compound_statement" and child is not None:
+            flow = _flow_for_node(node)
+
+            if parent is not None and parent.type == "switch_statement":
+                states, _ = _run_switch_body(
+                    node,
+                    source_bytes,
+                    states,
+                    target,
+                    flow,
+                    stop=child,
+                )
+            else:
+                for sibling in node.named_children:
+                    if sibling.id == child.id:
+                        break
+
+                    states = _states_after(
+                        sibling, source_bytes, states, target, flow
+                    )
+
+        elif node.type == "case_statement" and child is not None:
+            flow = _flow_for_node(node)
+
             for sibling in node.named_children:
                 if sibling.id == child.id:
                     break
-                states = _states_after(sibling, source_bytes, states, chain[-1])
-        elif node.type == "if_statement":
+
+                states = _states_after(
+                    sibling, source_bytes, states, target, flow
+                )
+
+        elif node.type in ("if_statement", "switch_statement"):
             cond = node.child_by_field_name("condition")
             if cond is not None:
                 states = _apply_calls(cond, source_bytes, states)
+
         elif node.type in _LOOP_NODES:
-            states = _states_after(node, source_bytes, states, chain[-1])
+            states = _states_after(node, source_bytes, states, target)
+
         if not states:
             return False
+
     return True in states
+
 
 
 def _is_guarded_by_exception_setting_api(
@@ -641,9 +811,19 @@ def _is_guarded_by_exception_setting_api(
             alternative = parent.child_by_field_name("alternative")
             in_else = alternative is not None and node.id == alternative.id
             if cond is not None and proof.implies(cond, not in_else):
-                if nearest or not _clears_exception_between(
-                    list(reversed(chain)), source_bytes
-                ):
+                has_switch = any(
+                    ancestor.type == "switch_statement"
+                    for ancestor in chain
+                )
+
+                if not nearest or has_switch:
+                    cleared = _clears_exception_between(
+                        list(reversed(chain)), source_bytes
+                    )
+                else:
+                    cleared = False
+
+                if not cleared:
                     return True
             nearest = False
         chain.append(parent)
