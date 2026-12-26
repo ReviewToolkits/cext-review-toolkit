@@ -845,6 +845,31 @@ switch_continue_targets_inner_loop(
             _return_without_exception_functions(code),
         )
 
+    def test_clear_after_target_return_inside_loop_is_ignored(self):
+        code = """\
+static PyObject *
+return_before_unreachable_clear(PyObject *o, int choice)
+{
+    PyObject *item = PyObject_GetItem(o, o);
+
+    if (item == NULL) {
+        switch (choice) {
+            case 1:
+                while (1) {
+                    return NULL;
+                    PyErr_Clear();
+                }
+        }
+    }
+
+    return item;
+}
+"""
+        self.assertNotIn(
+            "return_before_unreachable_clear",
+            _return_without_exception_functions(code),
+        )
+
     def test_apis_that_fail_without_an_exception_are_not_guards(self):
         code = """\
 static PyObject *

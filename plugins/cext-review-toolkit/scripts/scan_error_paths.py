@@ -658,7 +658,7 @@ def _states_after(
 
     states = _apply_calls(node, source_bytes, states)
 
-    if kind == "return_statement" and node.id != target.id:
+    if kind == "return_statement":
         return frozenset()
 
     if kind == "break_statement" and flow is not None:
